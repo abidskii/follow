@@ -1,0 +1,76 @@
+# Implementation roadmap
+
+## 1. Establish the build and runtime
+
+**Complete.**
+
+Phase 1 initializes the C++23 Drogon API, CMake and GoogleTest, the React and TypeScript frontend with Vite and Tailwind, and PostgreSQL 18.7 with Docker Compose. The development preset uses GCC and Ninja. The container builds use GCC 14.3.0 and Node 24.14.1 on Debian Trixie. CMake fetches the pinned Drogon 1.9.14 revision and enables PostgreSQL support.
+
+Compose persists database data in a named volume and waits for the one-shot migration service to create the migration ledger before starting the app. The app serves the frontend and health endpoints from one origin. Liveness checks the HTTP process. Readiness checks that PostgreSQL can answer an asynchronous query against the ledger. The numbered migration runner, separate database roles, and application schema belong to Phase 2.
+
+### Run the stack
+
+Set `POSTGRES_PASSWORD` and `APP_DB_PASSWORD` in the environment or in a local, Git-ignored `.env` file. Keep the same password when restarting an existing database volume. PostgreSQL stays on the Compose network and the app is published at `127.0.0.1:8080` by default.
+
+```sh
+docker compose up --build --wait
+curl --fail http://127.0.0.1:8080/health/live
+curl --fail http://127.0.0.1:8080/health/ready
+```
+
+Open `http://127.0.0.1:8080` for the built frontend, or run `npm run dev --prefix frontend` for Vite on port 5173. Vite forwards `/api` to the backend on port 8080.
+
+### Build and test locally
+
+Install GCC with C++23 support, CMake 3.25 or later, Ninja, Git, PostgreSQL client headers, OpenSSL, JsonCpp, libuuid and zlib development libraries, GoogleTest, and Node 24. Follow the Compose instructions for a complete local stack. For a native backend against a local PostgreSQL instance, set the standard libpq `PG*` connection variables, apply migrations with `sh db/migrations/run.sh`, and run `build/dev/reject_api` from the repository root.
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+npm ci --prefix frontend
+npm run build --prefix frontend
+```
+
+### Verification
+
+- The native development build passed both GoogleTest cases through CTest. The frontend passed a clean dependency install, TypeScript checking, and the Vite production build.
+- Against an isolated PostgreSQL instance, readiness returned 503 before bootstrap and during a database outage, then returned 200 after bootstrap and after restart. Liveness stayed at 200 during the outage. Reapplying the bootstrap succeeded, the built frontend and its JavaScript were served, and the Vite development proxy reached the backend.
+- The Compose release image built and started with PostgreSQL 18.7. The migration service exited successfully and the app became healthy. HTTP checks confirmed the frontend HTML and assets, readiness on the published loopback port, and the expected readiness and liveness behavior across a PostgreSQL stop and restart.
+
+## 2. Implement persistence and CRUD
+
+**Complete.** The application API supports creation, paginated search, detail and history reads, partial updates, and version-checked deletion. After building the dev preset, run `bash backend/tests/integration/database.sh` to verify the HTTP lifecycle, concurrent edits, filtering, and pagination against an isolated PostgreSQL database. The suite requires Python 3.
+
+- Add numbered forward SQL migrations. Run each migration transactionally under a runner lock and record its checksum. Use separate migration and runtime database roles with least-privilege runtime grants.
+- Implement domain models, repositories, services, and the CRUD and history routes described in PROJECT.md. Bind SQL values and lock rows before enforcing write versions.
+- Add GoogleTest coverage for validation and status behavior. Against real PostgreSQL, verify migration replay, persistence, transaction rollback, no-op edits, competing writes from the same version, and cascading deletion.
+- This milestone passes when the API can complete the full application lifecycle and every recorded status change agrees with application state.
+
+### Phase 2 database delivery
+
+The database milestone is implemented. Migration 001 normalizes company names into companies and links applications by company_id. Duplicate names and repeated applications are permitted. Foreign keys, bounded fields, seven allowed statuses, a unique initial history entry, and indexes support company lookups, filtered lists, and chronological history. The application service writes status changes and history in one transaction.
+
+Set APP_DB_PASSWORD alongside POSTGRES_PASSWORD for Compose. Reserve reject_runtime for the application login and use a different POSTGRES_USER for migrations. For native setup run `sh db/migrations/run.sh` instead of applying bootstrap.sql alone. The runner serializes migrations, verifies the recorded SHA-256 checksum on replay, and commits schema changes with the ledger entry. Compose provisions runtime grants after migration. Run `bash backend/tests/integration/database.sh` as a non-root user with PostgreSQL server tools on PATH for an isolated database test.
+
+Verification passed against an isolated PostgreSQL cluster, including concurrent migration replay, checksum mismatch rejection, runtime grants, invalid statuses, initial-history uniqueness, and cascade deletion. Both backend CTest cases passed.
+
+## 3. Ship the tracker UI and dashboard
+
+- Implement list search, filtering, sorting, and pagination with URL-backed state. Add create and edit forms, detail and status history, delete confirmation, and dashboard counts.
+- Handle loading, empty results, validation errors, and stale edits. Preserve unsaved edits when displaying a stale-write error so the operator can reconcile them.
+- Cover deterministic sorting and pagination, literal wildcard search, combined filters, and zero counts. Run a browser smoke flow covering create, status change, history, search, dashboard reconciliation, and delete.
+
+## 4. Prepare the private release
+
+- In CI, run clean builds, CTest unit and real PostgreSQL integration tests, frontend type checks and tests, and a Compose smoke test.
+- Log request ID, route, status, and duration. Keep credentials and application content out of logs. Run the application container as an unprivileged user and check liveness and readiness independently.
+- Verify loopback binding or authenticated HTTPS ingress, the migration sequence, persistence across restart, and recovery from a database backup. Release after those checks pass.
+
+## 5. Add automation incrementally
+
+- Add Gmail OAuth 2.0, encrypted token storage, revocation, and deduplicated ingestion. Exercise revoked credentials and duplicate deliveries.
+- Add PostgreSQL-backed background jobs with bounded concurrency, leases, retry limits, and idempotency. Test duplicate claims and recovery after worker interruption.
+- Evaluate LLM classifications as proposed updates before enabling automatic updates. Apply changes through the application service and record their provenance. Deliver WebSocket notifications after commit.
+- Integrate the general-purpose C++ agent harness through explicit application commands. Use a separate TypeScript and Playwright worker for browser interactions. Start with discovery and application drafts, then add human-reviewed submissions.
+- Enable autonomous submissions only for explicitly authorized destinations and actions. Maintain a submission journal and duplicate protection. Reconcile uncertain submission outcomes before retrying.

@@ -1,0 +1,135 @@
+#include "repositories/ApplicationRepository.h"
+#include <map>
+#include <stdexcept>
+
+namespace reject {
+namespace {
+const std::string fields =
+    R"(a.id::text AS id,c.name AS "companyName",a.job_title AS "jobTitle",
+ a.location,a.description,a.job_url AS "jobUrl",a.status,a.version,
+ to_char(a.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt",
+ to_char(a.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "updatedAt")";
+const std::string source =
+    " FROM applications a JOIN companies c ON c.id=a.company_id ";
+} // namespace
+ApplicationRepository::ApplicationRepository()
+    : connection(PQconnectdb("connect_timeout=3"), PQfinish) {
+  if (PQstatus(connection.get()) != CONNECTION_OK)
+    throw std::runtime_error("database unavailable");
+}
+Json::Value ApplicationRepository::query(const std::string &sql,
+                                         const std::vector<std::string> &args) {
+  std::vector<const char *> values;
+  for (const auto &value : args)
+    values.push_back(value.c_str());
+  std::unique_ptr<PGresult, decltype(&PQclear)> result(
+      PQexecParams(connection.get(), sql.c_str(), values.size(), nullptr,
+                   values.data(), nullptr, nullptr, 0),
+      PQclear);
+  auto status = PQresultStatus(result.get());
+  if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK)
+    throw std::runtime_error("database operation failed");
+  Json::Value rows(Json::arrayValue);
+  for (int i = 0; i < PQntuples(result.get()); ++i) {
+    Json::Value row(Json::objectValue);
+    for (int j = 0; j < PQnfields(result.get()); ++j) {
+      auto name = PQfname(result.get(), j);
+      if (PQgetisnull(result.get(), i, j))
+        row[name] = Json::nullValue;
+      else if (PQftype(result.get(), j) == 23)
+        row[name] = std::stoi(PQgetvalue(result.get(), i, j));
+      else
+        row[name] = PQgetvalue(result.get(), i, j);
+    }
+    rows.append(row);
+  }
+  return rows;
+}
+void ApplicationRepository::beginWrite() { query("BEGIN"); }
+void ApplicationRepository::beginRead() {
+  query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+}
+void ApplicationRepository::commit() { query("COMMIT"); }
+Json::Value ApplicationRepository::get(const std::string &id, bool lock) {
+  auto rows = query("SELECT " + fields + source + "WHERE a.id=$1" +
+                        (lock ? " FOR UPDATE OF a" : ""),
+                    {id});
+  return rows.empty() ? Json::Value{} : rows[0];
+}
+Json::Value ApplicationRepository::list(const ListOptions &o) {
+  static const std::map<std::string, std::string> columns{
+      {"updatedAt", "a.updated_at"},
+      {"createdAt", "a.created_at"},
+      {"companyName", "c.name"},
+      {"jobTitle", "a.job_title"}};
+  std::string filter =
+      source + R"(WHERE ($2='' OR a.status=ANY(string_to_array($2,','))) AND
+      (c.name ILIKE $1 OR a.job_title ILIKE $1 OR a.location ILIKE $1 OR a.description ILIKE $1))";
+  std::string pattern = "%";
+  for (char c : o.search) {
+    if (c == '%' || c == '_' || c == '\\')
+      pattern += '\\';
+    pattern += c;
+  }
+  pattern += '%';
+  auto direction = o.direction == "asc" ? " ASC" : " DESC";
+  Json::Value page;
+  page["total"] = Json::Int64(std::stoll(
+      query("SELECT count(*) AS n" + filter, {pattern, o.statuses})[0]["n"]
+          .asString()));
+  page["items"] =
+      query("SELECT " + fields + filter + " ORDER BY " + columns.at(o.sort) +
+                direction + ",a.id" + direction + " LIMIT $3 OFFSET $4",
+            {pattern, o.statuses, std::to_string(o.size),
+             std::to_string((o.page - 1LL) * o.size)});
+  return page;
+}
+Json::Value ApplicationRepository::history(const std::string &id) {
+  return query(
+      R"(SELECT id::text,application_id::text AS "applicationId",from_status AS "fromStatus",
+      to_status AS "toStatus",to_char(changed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "changedAt"
+      FROM application_status_history WHERE application_id=$1 ORDER BY changed_at,application_status_history.id)",
+      {id});
+}
+std::string ApplicationRepository::save(const std::string &id,
+                                        const Json::Value &f) {
+  auto company =
+      query("SELECT id FROM companies WHERE name=$1 ORDER BY id LIMIT 1",
+            {f["companyName"].asString()});
+  if (company.empty())
+    company = query("INSERT INTO companies(name) VALUES($1) RETURNING id",
+                    {f["companyName"].asString()});
+  Json::StreamWriterBuilder writer;
+  std::vector<std::string> args{company[0]["id"].asString(),
+                                Json::writeString(writer, f)};
+  std::string values =
+      "SELECT "
+      "$1::bigint,$2::jsonb->>'jobTitle',$2::jsonb->>'location',$2::jsonb->>'"
+      "description',$2::jsonb->>'jobUrl',$2::jsonb->>'status'";
+  if (id.empty())
+    return query("INSERT INTO "
+                 "applications(company_id,job_title,location,description,job_"
+                 "url,status) " +
+                     values + " RETURNING id",
+                 args)[0]["id"]
+        .asString();
+  args.push_back(id);
+  query("UPDATE applications SET "
+        "(company_id,job_title,location,description,job_url,status)=(" +
+            values +
+            "),version=version+1,updated_at=clock_timestamp() WHERE id=$3",
+        args);
+  return id;
+}
+void ApplicationRepository::record(const std::string &id,
+                                   const std::string &previous) {
+  query("INSERT INTO "
+        "application_status_history(application_id,from_status,to_status,"
+        "changed_at) SELECT id,nullif($2,''),status,updated_at FROM "
+        "applications WHERE id=$1",
+        {id, previous});
+}
+void ApplicationRepository::erase(const std::string &id) {
+  query("DELETE FROM applications WHERE id=$1", {id});
+}
+} // namespace reject

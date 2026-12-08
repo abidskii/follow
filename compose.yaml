@@ -1,0 +1,59 @@
+name: reject
+
+x-database-client: &database-client
+  PGHOST: db
+  PGDATABASE: ${POSTGRES_DB:-reject}
+  PGUSER: ${POSTGRES_USER:-reject}
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment or .env}
+  PGCONNECT_TIMEOUT: '3'
+
+services:
+  db:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reject}
+      POSTGRES_USER: ${POSTGRES_USER:-reject}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment or .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  migrate:
+    image: postgres:18.7
+    environment:
+      <<: *database-client
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./db/migrations:/migrations:ro
+    entrypoint: [/bin/sh, -ec, 'sh /migrations/run.sh && exec psql -X -v ON_ERROR_STOP=1 -f /migrations/runtime.sql']
+
+  app:
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+    environment:
+      <<: *database-client
+      PGUSER: reject_runtime
+      PGPASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+      APP_BIND_ADDRESS: 0.0.0.0
+      APP_DOCUMENT_ROOT: /app/public
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '127.0.0.1:${APP_HOST_PORT:-8080}:8080'
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --max-time, '3', 'http://127.0.0.1:8080/health/ready']
+      interval: 5s
+      timeout: 4s
+      retries: 10
+
+volumes:
+  postgres_data:
