@@ -11,6 +11,7 @@ struct ApiError : std::runtime_error {
 int positiveInt(const std::string &value, const std::string &field);
 void validateStatus(const std::string &status);
 Json::Value readApplication(const std::string &id, bool history);
+Json::Value readDashboard();
 Json::Value listApplications(const ListOptions &options);
 Json::Value writeApplication(const std::string &id, Json::Value fields,
                              bool remove);

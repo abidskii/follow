@@ -57,6 +57,12 @@ Verification passed against an isolated PostgreSQL cluster, including concurrent
 
 ## 3. Ship the tracker UI and dashboard
 
+**Complete.** The responsive React and TypeScript dashboard is served at `/`. Select one or more status tiles to filter the application list. Search, filters, sort order, and pagination are stored in the URL. Open a job title to see details and chronological history, edit the record, or confirm deletion.
+
+The dashboard reads global totals from `GET /api/v1/dashboard`. One PostgreSQL aggregate supplies the total and all seven status counts, including zeros. Edits and deletes use the version from the detail view. After a conflicting edit, the operator can review the current values, keep their draft changes, and explicitly save against the reviewed version.
+
+Verification passed with a clean frontend dependency install, TypeScript checks, the Vite production build, the CMake development build, CTest, and the PostgreSQL integration suite. A Firefox smoke test against the built app covered creation, conflict reconciliation, status history, literal wildcard search combined with a status filter, URL state after reload, empty results, mobile layout, confirmed deletion, and updated dashboard counts.
+
 - Implement list search, filtering, sorting, and pagination with URL-backed state. Add create and edit forms, detail and status history, delete confirmation, and dashboard counts.
 - Handle loading, empty results, validation errors, and stale edits. Preserve unsaved edits when displaying a stale-write error so the operator can reconcile them.
 - Cover deterministic sorting and pagination, literal wildcard search, combined filters, and zero counts. Run a browser smoke flow covering create, status change, history, search, dashboard reconciliation, and delete.

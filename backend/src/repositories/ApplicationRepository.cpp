@@ -84,6 +84,22 @@ Json::Value ApplicationRepository::list(const ListOptions &o) {
              std::to_string((o.page - 1LL) * o.size)});
   return page;
 }
+Json::Value ApplicationRepository::dashboard() {
+  auto rows = query("SELECT status, count(*) AS n FROM applications GROUP BY status");
+  Json::Value result;
+  auto &counts = result["counts"];
+  for (auto status : {"saved", "applied", "assessment", "interview", "rejected",
+                      "offer", "withdrawn"})
+    counts[status] = 0;
+  Json::Int64 total = 0;
+  for (const auto &row : rows) {
+    Json::Int64 count = std::stoll(row["n"].asString());
+    counts[row["status"].asString()] = count;
+    total += count;
+  }
+  result["total"] = total;
+  return result;
+}
 Json::Value ApplicationRepository::history(const std::string &id) {
   return query(
       R"(SELECT id::text,application_id::text AS "applicationId",from_status AS "fromStatus",

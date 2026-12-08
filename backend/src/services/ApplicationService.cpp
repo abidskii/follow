@@ -31,6 +31,7 @@ Json::Value readApplication(const std::string &id, bool history) {
   repo.commit();
   return row;
 }
+Json::Value readDashboard() { return ApplicationRepository{}.dashboard(); }
 Json::Value listApplications(const ListOptions &o) {
   ApplicationRepository repo;
   repo.beginRead();

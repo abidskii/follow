@@ -23,6 +23,7 @@ public:
   void commit();
   Json::Value get(const std::string &id, bool lock = false);
   Json::Value list(const ListOptions &options);
+  Json::Value dashboard();
   Json::Value history(const std::string &id);
   std::string save(const std::string &id, const Json::Value &fields);
   void record(const std::string &id, const std::string &previous);

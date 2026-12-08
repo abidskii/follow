@@ -68,7 +68,11 @@ HttpResponsePtr handle(const HttpRequestPtr &req, const std::string &id,
   }
   auto params = parameters(req);
   Json::Value result;
-  if (req->method() == Get && id.empty())
+  if (req->path() == "/api/v1/dashboard") {
+    if (!params.empty())
+      throw ApiError(400, "Unexpected query parameter");
+    result = readDashboard();
+  } else if (req->method() == Get && id.empty())
     result = listApplications(listOptions(params));
   else if (req->method() == Delete) {
     if (params.size() != 1 || !params.contains("version"))
@@ -128,6 +132,10 @@ void dispatch(HttpRequestPtr req, Reply reply, std::string id = {},
 } // namespace
 void registerApplicationRoutes() {
   const std::string base = "/api/v1/applications";
+  app().registerHandler("/api/v1/dashboard",
+                        [](const HttpRequestPtr &req, Reply &&reply) {
+                          dispatch(req, std::move(reply));
+                        }, {Get});
   app().registerHandler(base,
                         [](const HttpRequestPtr &req, Reply &&reply) {
                           dispatch(req, std::move(reply));
