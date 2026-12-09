@@ -10,4 +10,6 @@ GRANT SELECT ON schema_migrations, companies, applications, application_status_h
 GRANT INSERT, UPDATE ON companies TO reject_runtime;
 GRANT INSERT, UPDATE, DELETE ON applications TO reject_runtime;
 GRANT INSERT ON application_status_history TO reject_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON gmail_connection TO reject_runtime;
+GRANT SELECT, INSERT, DELETE, UPDATE (seen_in_scan) ON gmail_messages TO reject_runtime;
 COMMIT;

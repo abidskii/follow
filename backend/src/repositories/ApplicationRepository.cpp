@@ -12,44 +12,6 @@ const std::string fields =
 const std::string source =
     " FROM applications a JOIN companies c ON c.id=a.company_id ";
 } // namespace
-ApplicationRepository::ApplicationRepository()
-    : connection(PQconnectdb("connect_timeout=3"), PQfinish) {
-  if (PQstatus(connection.get()) != CONNECTION_OK)
-    throw std::runtime_error("database unavailable");
-}
-Json::Value ApplicationRepository::query(const std::string &sql,
-                                         const std::vector<std::string> &args) {
-  std::vector<const char *> values;
-  for (const auto &value : args)
-    values.push_back(value.c_str());
-  std::unique_ptr<PGresult, decltype(&PQclear)> result(
-      PQexecParams(connection.get(), sql.c_str(), values.size(), nullptr,
-                   values.data(), nullptr, nullptr, 0),
-      PQclear);
-  auto status = PQresultStatus(result.get());
-  if (status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK)
-    throw std::runtime_error("database operation failed");
-  Json::Value rows(Json::arrayValue);
-  for (int i = 0; i < PQntuples(result.get()); ++i) {
-    Json::Value row(Json::objectValue);
-    for (int j = 0; j < PQnfields(result.get()); ++j) {
-      auto name = PQfname(result.get(), j);
-      if (PQgetisnull(result.get(), i, j))
-        row[name] = Json::nullValue;
-      else if (PQftype(result.get(), j) == 23)
-        row[name] = std::stoi(PQgetvalue(result.get(), i, j));
-      else
-        row[name] = PQgetvalue(result.get(), i, j);
-    }
-    rows.append(row);
-  }
-  return rows;
-}
-void ApplicationRepository::beginWrite() { query("BEGIN"); }
-void ApplicationRepository::beginRead() {
-  query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-}
-void ApplicationRepository::commit() { query("COMMIT"); }
 Json::Value ApplicationRepository::get(const std::string &id, bool lock) {
   auto rows = query("SELECT " + fields + source + "WHERE a.id=$1" +
                         (lock ? " FOR UPDATE OF a" : ""),
@@ -98,6 +60,52 @@ Json::Value ApplicationRepository::dashboard() {
     total += count;
   }
   result["total"] = total;
+  return result;
+}
+Json::Value ApplicationRepository::analytics() {
+  // Each milestone belongs to the month it was first recorded for an application.
+  auto rows = query(R"SQL(
+    WITH milestones AS (
+      SELECT application_id,
+        min(changed_at) FILTER (WHERE to_status IN
+          ('applied','assessment','interview','offer','rejected')) AS submitted,
+        min(changed_at) FILTER (WHERE to_status IN
+          ('assessment','interview','offer','rejected')) AS responded,
+        min(changed_at) FILTER (WHERE to_status = 'interview') AS interviewed
+      FROM application_status_history GROUP BY application_id
+    ), events AS (
+      SELECT date_trunc('month', event_time AT TIME ZONE 'UTC') AS month, kind
+      FROM milestones CROSS JOIN LATERAL
+        (VALUES ('submitted', submitted), ('responded', responded),
+                ('interviewed', interviewed)) AS event(kind, event_time)
+      WHERE event_time IS NOT NULL
+    ), totals AS (
+      SELECT month, count(*) FILTER (WHERE kind = 'submitted') AS submitted,
+        count(*) FILTER (WHERE kind = 'responded') AS responded,
+        count(*) FILTER (WHERE kind = 'interviewed') AS interviewed
+      FROM events GROUP BY GROUPING SETS ((month), ())
+    ), calendar AS (
+      SELECT date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+             - n * interval '1 month' AS month FROM generate_series(0, 5) AS n
+    )
+    SELECT NULL AS month, submitted, responded, interviewed FROM totals WHERE month IS NULL
+    UNION ALL
+    SELECT to_char(calendar.month, 'YYYY-MM'), coalesce(submitted, 0),
+           coalesce(responded, 0), coalesce(interviewed, 0)
+    FROM calendar LEFT JOIN totals USING (month) ORDER BY month NULLS FIRST
+  )SQL");
+  Json::Value result;
+  result["months"] = Json::arrayValue;
+  for (auto &row : rows) {
+    for (auto key : {"submitted", "responded", "interviewed"})
+      row[key] = Json::Int64(std::stoll(row[key].asString()));
+    if (row["month"].isNull()) {
+      row.removeMember("month");
+      result["totals"] = row;
+    } else {
+      result["months"].append(row);
+    }
+  }
   return result;
 }
 Json::Value ApplicationRepository::history(const std::string &id) {

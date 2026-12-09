@@ -36,17 +36,33 @@ target_link_libraries(reject_health PUBLIC Drogon::Drogon)
 target_compile_features(reject_health PUBLIC cxx_std_23)
 set_target_properties(reject_health PROPERTIES CXX_EXTENSIONS OFF)
 
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
+pkg_check_modules(CURLCLIENT REQUIRED IMPORTED_TARGET libcurl)
+add_library(reject_gmail
+    backend/src/services/GmailService.cpp
+    backend/src/services/GoogleHttp.cpp
+    backend/src/repositories/GmailRepository.cpp
+    backend/src/repositories/PgRepository.cpp)
+target_link_libraries(reject_gmail PUBLIC reject_health PostgreSQL::PostgreSQL PkgConfig::SODIUM PkgConfig::CURLCLIENT)
+
 add_executable(reject_api backend/src/app/main.cpp
+    backend/src/controllers/GmailController.cpp
     backend/src/controllers/ApplicationController.cpp
     backend/src/services/ApplicationService.cpp
     backend/src/repositories/ApplicationRepository.cpp)
-target_link_libraries(reject_api PRIVATE reject_health PostgreSQL::PostgreSQL)
+target_link_libraries(reject_api PRIVATE reject_gmail)
 set_target_properties(reject_api PROPERTIES CXX_EXTENSIONS OFF)
 
 if(BUILD_TESTING)
     find_package(GTest REQUIRED)
     add_executable(reject_tests backend/tests/unit/HealthControllerTest.cpp)
     target_link_libraries(reject_tests PRIVATE reject_health GTest::gtest_main)
+    add_executable(gmail_integration backend/tests/integration/GmailTest.cpp)
+    target_link_libraries(gmail_integration PRIVATE reject_gmail GTest::gtest_main)
+    add_test(NAME PostgreSQLIntegration COMMAND bash
+        ${CMAKE_CURRENT_SOURCE_DIR}/backend/tests/integration/database.sh
+        $<TARGET_FILE:reject_api> $<TARGET_FILE:gmail_integration>)
     include(GoogleTest)
     gtest_discover_tests(reject_tests)
 endif()

@@ -31,6 +31,19 @@ Json::Value readApplication(const std::string &id, bool history) {
   repo.commit();
   return row;
 }
+Json::Value readAnalytics() {
+  auto result = ApplicationRepository{}.analytics();
+  const auto &totals = result["totals"];
+  auto submitted = totals["submitted"].asDouble();
+  auto rate = [&](const char *key) -> Json::Value {
+    if (submitted == 0)
+      return Json::nullValue;
+    return totals[key].asDouble() / submitted;
+  };
+  result["responseRate"] = rate("responded");
+  result["interviewRate"] = rate("interviewed");
+  return result;
+}
 Json::Value readDashboard() { return ApplicationRepository{}.dashboard(); }
 Json::Value listApplications(const ListOptions &o) {
   ApplicationRepository repo;

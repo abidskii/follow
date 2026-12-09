@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+export TEST_API_BINARY="${1:-build/dev/reject_api}"
+gmail_binary="${2:-build/dev/gmail_integration}"
 scratch=$(mktemp -d)
 export PGHOST="$scratch" PGDATABASE=postgres PGUSER="$(id -un)" PGPORT=15433
 trap 'pg_ctl -D "$scratch/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
@@ -16,7 +18,7 @@ PGUSER=reject_runtime psql -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE company bigint; app bigint;
 BEGIN
-    ASSERT (SELECT count(*) = 1 FROM schema_migrations);
+    ASSERT (SELECT count(*) = 2 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');
@@ -40,6 +42,7 @@ BEGIN
 END $$;
 SQL
 python3 backend/tests/integration/applications.py
+PGUSER=reject_runtime "$gmail_binary"
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE schema_migrations SET checksum = 'changed'"
 if sh db/migrations/run.sh; then
     echo 'Expected checksum mismatch' >&2

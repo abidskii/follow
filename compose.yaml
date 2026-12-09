@@ -43,6 +43,10 @@ services:
       PGUSER: reject_runtime
       PGPASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
       APP_BIND_ADDRESS: 0.0.0.0
+      GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
+      GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
+      GMAIL_TOKEN_KEY: ${GMAIL_TOKEN_KEY:-}
+      GMAIL_REDIRECT_URI: ${GMAIL_REDIRECT_URI:-http://127.0.0.1:8080/api/v1/gmail/callback}
       APP_DOCUMENT_ROOT: /app/public
     depends_on:
       migrate:

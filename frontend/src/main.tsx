@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import { api, applications, date, label, message, statuses, type Page, type Summary } from './api';
 import { RecordDialog } from './RecordDialog';
 import './styles.css';
+import { Analytics } from './Analytics';
+import { Gmail } from './Gmail';
 
 const sorts = { updatedAt: 'Last updated', createdAt: 'Date added', companyName: 'Company', jobTitle: 'Job title' };
 function readQuery() {
@@ -83,7 +85,7 @@ function App() {
   const pages = Math.max(1, Math.ceil((result?.total ?? 0) / size));
   const retry = <button onClick={() => refresh(n => n + 1)}>Retry</button>;
   return <>
-    <header className="mast"><div className="wrap"><strong className="brand"><span className="mark" aria-hidden="true">f</span>follow</strong><span className="workspace">Application tracker</span></div></header>
+    <header className="mast"><div className="wrap"><strong className="brand"><span className="mark" aria-hidden="true">f</span>follow</strong><span className="workspace">Application tracker</span><a className="analytics-link" href="#analytics">Analytics</a><a href="#gmail">Gmail</a></div></header>
     <main className="wrap"><div className="hero"><h1>Application dashboard</h1>
       <button className="primary" onClick={() => { setNotice(''); setDialog(null); }}><span aria-hidden="true">＋ </span>New application</button></div>
       <section aria-labelledby="pipeline"><div className="section-title"><h2 id="pipeline">Pipeline overview</h2>
@@ -113,6 +115,8 @@ function App() {
           <button aria-label="Previous page" disabled={!result || page <= 1} onClick={() => update('page', String(page - 1))}>‹</button>
           <button aria-label="Next page" disabled={!result || page >= pages} onClick={() => update('page', String(page + 1))}>›</button></div></div>
       </section>
+      <Analytics revision={revision}/>
+      <Gmail/>
     </main>
     {dialog !== undefined && <RecordDialog key={dialog ?? 'new'} id={dialog} close={() => setDialog(undefined)} changed={() => { setNotice('Changes saved'); refresh(n => n + 1); }}/>}
   </>;

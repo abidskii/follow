@@ -48,3 +48,15 @@ export const label = (text: string) => text.charAt(0).toUpperCase() + text.slice
 export const date = (value: string) => new Date(value).toLocaleDateString(undefined, {
   year: 'numeric', month: 'short', day: 'numeric',
 });
+
+export interface Milestones {
+  submitted: number;
+  responded: number;
+  interviewed: number;
+}
+export interface ApplicationAnalytics {
+  totals: Milestones;
+  responseRate: number | null;
+  interviewRate: number | null;
+  months: (Milestones & { month: string })[];
+}

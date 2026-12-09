@@ -7,7 +7,7 @@ RUN npm run build
 
 FROM gcc:14.3.0-trixie AS backend
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    cmake git libjsoncpp-dev libpq-dev libssl-dev ninja-build uuid-dev zlib1g-dev \
+    cmake git pkg-config libsodium-dev libcurl4-openssl-dev libjsoncpp-dev libpq-dev libssl-dev ninja-build uuid-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt CMakePresets.json ./
@@ -16,7 +16,7 @@ RUN cmake --preset release && cmake --build --preset release --parallel 2
 
 FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl libjsoncpp26 libpq5 libssl3t64 libstdc++6 libuuid1 zlib1g \
+    ca-certificates curl libsodium23 libjsoncpp26 libpq5 libssl3t64 libstdc++6 libuuid1 zlib1g \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend /src/build/release/reject_api /usr/local/bin/reject_api

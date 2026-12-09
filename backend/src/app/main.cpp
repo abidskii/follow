@@ -1,3 +1,4 @@
+#include "controllers/GmailController.h"
 #include "controllers/HealthController.h"
 #include "controllers/ApplicationController.h"
 
@@ -34,6 +35,7 @@ int main()
     database->setTimeout(2.0);
     reject::registerHealthRoutes(database);
     reject::registerApplicationRoutes();
+    reject::registerGmailRoutes();
 
     drogon::app()
         .setDocumentRoot(setting("APP_DOCUMENT_ROOT", "frontend/dist"))

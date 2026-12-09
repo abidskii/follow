@@ -73,9 +73,29 @@ Verification passed with a clean frontend dependency install, TypeScript checks,
 - Log request ID, route, status, and duration. Keep credentials and application content out of logs. Run the application container as an unprivileged user and check liveness and readiness independently.
 - Verify loopback binding or authenticated HTTPS ingress, the migration sequence, persistence across restart, and recovery from a database backup. Release after those checks pass.
 
-## 5. Add automation incrementally
+## 5. Analytics
 
-- Add Gmail OAuth 2.0, encrypted token storage, revocation, and deduplicated ingestion. Exercise revoked credentials and duplicate deliveries.
+**Complete.** Open Analytics from the dashboard header for lifetime submission counts, response and interview rates, and a monthly history chart. The chart switches between submissions, first responses, and first interviews for the current and preceding five UTC calendar months. Months without activity show zero.
+
+`GET /api/v1/analytics` aggregates the status history of existing applications in one PostgreSQL query. Each application contributes once per milestone, on its earliest qualifying timestamp. Applied, assessment, interview, offer, or rejection establishes submission. Assessment, interview, offer, or rejection establishes a response. Interview requires a recorded interview status. A later withdrawal preserves earlier milestones. Deleting the application removes its contributions. Both lifetime rates divide by submitted applications and return null when the denominator is zero.
+
+Reverified on December 8, 2026 with the development CMake build, both CTest cases, the PostgreSQL integration suite (`bash backend/tests/integration/database.sh`), a clean frontend install and production build with TypeScript checks, and a Firefox smoke flow. Integration cases cover direct entry into a later stage, repeated stages, milestones in different months, empty months, deletion, and the zero denominator. Firefox checked the chart after a status change and deletion and exercised the dashboard at mobile width.
+
+## 6. Gmail integration
+
+**Implemented.** Open Gmail on the dashboard to connect one mailbox, start a sync, inspect the ten most recent imports, or disconnect. The initial scan covers the whole mailbox, including spam and trash. It stores message and thread IDs, date, sender, subject, and the available preview. Subsequent syncs retrieve additions and deletions from Gmail history. Each page commits its messages and cursor together. The mailbox and message ID form a unique key. An expired history cursor triggers a new scan. Disconnecting revokes access and deletes local imports.
+
+### Connect a mailbox
+
+1. Enable the Gmail API in your Google Cloud project, configure OAuth consent for the Gmail read-only scope, and create a Web application OAuth client. If your consent screen is in testing, add your mailbox as a test user.
+2. Register the exact redirect URI. For the default Compose stack use `http://127.0.0.1:8080/api/v1/gmail/callback`. Use the same host when opening the dashboard.
+3. Set `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, and `GMAIL_TOKEN_KEY` in the environment or private Compose `.env`. Generate the key once with `openssl rand -hex 32`. Preserve it across restarts and database restores. The server encrypts refresh tokens with libsodium and keeps access tokens in memory.
+4. Run `docker compose up --build --wait`, select **Connect Gmail**, grant read-only access, then select **Sync Gmail**. Keep the page open while syncing. A later sync resumes from the last committed page.
+
+Native builds require libcurl and libsodium development packages and pkg-config. CTest exercises the OAuth handoff, encrypted storage, revocation, incremental retrieval, replay, concurrent sync exclusion and stale history recovery using synthetic Google responses and disposable PostgreSQL. Live consent requires the operator's Google credentials. [Google OAuth web server guide](https://developers.google.com/identity/protocols/oauth2/web-server) · [Gmail synchronization guide](https://developers.google.com/workspace/gmail/api/guides/sync)
+
+## 7. Add automation incrementally
+
 - Add PostgreSQL-backed background jobs with bounded concurrency, leases, retry limits, and idempotency. Test duplicate claims and recovery after worker interruption.
 - Evaluate LLM classifications as proposed updates before enabling automatic updates. Apply changes through the application service and record their provenance. Deliver WebSocket notifications after commit.
 - Integrate the general-purpose C++ agent harness through explicit application commands. Use a separate TypeScript and Playwright worker for browser interactions. Start with discovery and application drafts, then add human-reviewed submissions.
