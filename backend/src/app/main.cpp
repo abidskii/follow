@@ -1,3 +1,5 @@
+#include "app/HttpBoundary.h"
+#include "services/JobWorkers.h"
 #include "controllers/GmailController.h"
 #include "controllers/HealthController.h"
 #include "controllers/ApplicationController.h"
@@ -37,7 +39,13 @@ int main()
     reject::registerApplicationRoutes();
     reject::registerGmailRoutes();
 
+    reject::configureHttpBoundary(setting("APP_PUBLIC_ORIGIN", ""));
+    reject::JobWorkers workers;
     drogon::app()
+        .setMaxConnectionNum(128)
+        .setIdleConnectionTimeout(30)
+        .setStaticFilesCacheTime(-1)
+        .setClientMaxBodySize(512 * 1024)
         .setDocumentRoot(setting("APP_DOCUMENT_ROOT", "frontend/dist"))
         .addListener(setting("APP_BIND_ADDRESS", "127.0.0.1"), port)
         .run();

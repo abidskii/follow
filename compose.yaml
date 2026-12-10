@@ -7,8 +7,16 @@ x-database-client: &database-client
   PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your environment or .env}
   PGCONNECT_TIMEOUT: '3'
 
+x-logging: &bounded-logs
+  driver: local
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   db:
+    logging: *bounded-logs
+    restart: unless-stopped
     image: postgres:18.7
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-reject}
@@ -23,6 +31,7 @@ services:
       retries: 20
 
   migrate:
+    logging: *bounded-logs
     image: postgres:18.7
     environment:
       <<: *database-client
@@ -35,6 +44,18 @@ services:
     entrypoint: [/bin/sh, -ec, 'sh /migrations/run.sh && exec psql -X -v ON_ERROR_STOP=1 -f /migrations/runtime.sql']
 
   app:
+    logging: *bounded-logs
+    image: ${APP_IMAGE:-follow-app:local}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /app/uploads:rw,noexec,nosuid,nodev,size=16m,uid=65534,gid=65534,mode=0700
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777
+    pids_limit: 128
+    mem_limit: 512m
+    stop_grace_period: 30s
+    restart: unless-stopped
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile
@@ -42,7 +63,14 @@ services:
       <<: *database-client
       PGUSER: reject_runtime
       PGPASSWORD: ${APP_DB_PASSWORD:?Set APP_DB_PASSWORD}
+      APP_PUBLIC_ORIGIN: ${APP_PUBLIC_ORIGIN:-}
       APP_BIND_ADDRESS: 0.0.0.0
+      JOB_WORKERS: ${JOB_WORKERS:-2}
+      JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-120}
+      LLM_PROTOCOL: ${LLM_PROTOCOL:-chat}
+      LLM_ENDPOINT: ${LLM_ENDPOINT:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
       GMAIL_CLIENT_ID: ${GMAIL_CLIENT_ID:-}
       GMAIL_CLIENT_SECRET: ${GMAIL_CLIENT_SECRET:-}
       GMAIL_TOKEN_KEY: ${GMAIL_TOKEN_KEY:-}

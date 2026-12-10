@@ -69,6 +69,8 @@ Verification passed with a clean frontend dependency install, TypeScript checks,
 
 ## 4. Prepare the private release
 
+Release implementation and verification are recorded under phase 9.
+
 - In CI, run clean builds, CTest unit and real PostgreSQL integration tests, frontend type checks and tests, and a Compose smoke test.
 - Log request ID, route, status, and duration. Keep credentials and application content out of logs. Run the application container as an unprivileged user and check liveness and readiness independently.
 - Verify loopback binding or authenticated HTTPS ingress, the migration sequence, persistence across restart, and recovery from a database backup. Release after those checks pass.
@@ -90,13 +92,58 @@ Reverified on December 8, 2026 with the development CMake build, both CTest case
 1. Enable the Gmail API in your Google Cloud project, configure OAuth consent for the Gmail read-only scope, and create a Web application OAuth client. If your consent screen is in testing, add your mailbox as a test user.
 2. Register the exact redirect URI. For the default Compose stack use `http://127.0.0.1:8080/api/v1/gmail/callback`. Use the same host when opening the dashboard.
 3. Set `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, and `GMAIL_TOKEN_KEY` in the environment or private Compose `.env`. Generate the key once with `openssl rand -hex 32`. Preserve it across restarts and database restores. The server encrypts refresh tokens with libsodium and keeps access tokens in memory.
-4. Run `docker compose up --build --wait`, select **Connect Gmail**, grant read-only access, then select **Sync Gmail**. Keep the page open while syncing. A later sync resumes from the last committed page.
+4. Run `docker compose up --build --wait`, select **Connect Gmail**, grant read-only access, then select **Sync Gmail**. The API processes queued sync pages after the browser closes. A later attempt resumes from the last committed page.
 
 Native builds require libcurl and libsodium development packages and pkg-config. CTest exercises the OAuth handoff, encrypted storage, revocation, incremental retrieval, replay, concurrent sync exclusion and stale history recovery using synthetic Google responses and disposable PostgreSQL. Live consent requires the operator's Google credentials. [Google OAuth web server guide](https://developers.google.com/identity/protocols/oauth2/web-server) · [Gmail synchronization guide](https://developers.google.com/workspace/gmail/api/guides/sync)
 
-## 7. Add automation incrementally
+## 7. LLM email classification
 
-- Add PostgreSQL-backed background jobs with bounded concurrency, leases, retry limits, and idempotency. Test duplicate claims and recovery after worker interruption.
-- Evaluate LLM classifications as proposed updates before enabling automatic updates. Apply changes through the application service and record their provenance. Deliver WebSocket notifications after commit.
+**Implemented.** In the Gmail panel, **Classify next email** sends the newest unclassified import’s sender, subject, and preview to the configured model. Classification runs on demand, one message per click. The C++ client supports Chat Completions-compatible endpoints and Ollama chat endpoints.
+
+Set these values in the app environment or Compose `.env`, then run `docker compose up --build -d --wait`.
+
+| Variable | Value |
+| --- | --- |
+| `LLM_PROTOCOL` | `chat` (default) or `ollama` |
+| `LLM_ENDPOINT` | Full URL reachable from the API process, including the path, typically `/v1/chat/completions` or `/api/chat`. Use HTTPS for a remote provider. Inside Compose, loopback addresses refer to the app container. |
+| `LLM_MODEL` | The model identifier served by the endpoint. Choose a model supporting JSON output. |
+| `LLM_API_KEY` | Bearer credential if required by the endpoint. |
+
+The server validates the model’s JSON category, company, title, and confidence flag. A confident job-related message links automatically only when the company and role appear in the email data and identify exactly one application by case-insensitive exact match. Confident unrelated mail is ignored. Ambiguous, incomplete, and low-confidence results appear in **Needs review**. Search existing applications to link a message or dismiss it. Classification and review record associations without modifying application status or its history.
+
+Migration 003 stores one result per mailbox and message, with the model identifier and extracted fields. A deleted import removes its result. A deleted application returns its linked emails to review. Provider failures roll back the classification attempt so the message can be retried.
+
+Verified with the CMake development build, CTest, frontend type checking, and the Vite production build. The PostgreSQL integration suite exercises both wire protocols with a local synthetic model endpoint, malformed output and retry, unique and ambiguous matches, low-confidence results, manual linking and dismissal, and repeated review attempts. Live-model accuracy on a personal mailbox has not been evaluated.
+
+## 8. Background processing
+
+**Implemented.** Sync Gmail and Classify next email enqueue PostgreSQL jobs. The dashboard polls for the latest state of each kind and can be closed while workers run. A classification request pins one mailbox and message. A sync job processes one checkpointed page per attempt and queues its next page after one second. Disconnecting removes the mailbox’s jobs.
+
+The queue endpoints are `POST /api/v1/gmail/queue-sync` and `POST /api/v1/gmail/queue-classify` with an empty JSON object. They return HTTP 202 with the job ID and state. Concurrent submissions share the active job of the same kind. `GET /api/v1/gmail/jobs` returns the latest job per kind. The existing single-page and single-message endpoints retain their synchronous contracts.
+
+Migration 004 stores job state, attempt count, lease expiry, and claim generation. Workers claim eligible rows using PostgreSQL row locks and SKIP LOCKED. Generation checks prevent a replaced worker from finishing another worker’s claim. Execution is at least once. Replays use the Gmail checkpoint and the unique classification for the pinned message. A crash after an external request can repeat that request.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| `JOB_WORKERS` | 2 | Worker threads per API process, allowed range 1–8. One active job per kind across the database. |
+| `JOB_TIMEOUT_SECONDS` | 120 | Deadline per page or classification attempt, allowed range 1–900. Leases expire five seconds after that deadline. |
+
+Background provider requests are spaced per process, 250 ms apart for Gmail and one second apart for the model. Transient failures retry after two and four seconds and reach a terminal failure on the third attempt. Configuration and permission errors fail immediately. Shutdown signals all workers, interrupts provider transfers, releases interrupted work for retry, and joins the threads.
+
+The PostgreSQL integration suite uses concurrent clients, four worker threads, and a delayed local model. It checks duplicate submissions, recovery after SIGKILL, bounded retries on timeout, SIGTERM and restart, provider spacing, and classification counts after replay.
+
+## 9. Production readiness
+
+The private deployment uses a loopback backend with an authenticated Caddy HTTPS ingress for remote operators. The API rejects unexpected hosts and cross-origin browser writes, returns private API responses with no-store headers, and logs request IDs, route patterns, status, and duration. Compose runs the API with a read-only filesystem, limited memory and processes, dropped capabilities, and a shutdown grace period.
+
+The runtime role provisioning checks for privileged roles and sets SQL timeouts. Readiness verifies the full expected migration sequence. Database integration tests exercise transaction rollback on a history-write failure, migration compatibility, runtime privilege checks, and custom-format backup recovery into a fresh database.
+
+GitHub Actions builds and tests pull requests and main pushes. Version tags run the same checks and publish the smoke-tested image to GHCR under the source commit SHA. Deployment uses the matching migration revision. The operator runbook includes installation, authentication, secrets, monitoring, backup and recovery, release and rollback. [Production runbook](README.md)
+
+Local verification on December 10, 2026 covered the CMake development build and all CTest entries, a clean frontend install and production build, and the Docker release build. The isolated image smoke test confirmed loopback binding, UID 65534, separate readiness and liveness during a database outage, persistent history after restart, and HTTPS ingress requiring operator credentials on the dashboard, API, and OAuth callback. The hosted Actions run and GHCR publication require a repository push and release tag.
+
+## 10. Further automation
+
+- Evaluate classification accuracy before enabling automatic updates. Apply changes through the application service and record their provenance. Deliver WebSocket notifications after commit.
 - Integrate the general-purpose C++ agent harness through explicit application commands. Use a separate TypeScript and Playwright worker for browser interactions. Start with discovery and application drafts, then add human-reviewed submissions.
 - Enable autonomous submissions only for explicitly authorized destinations and actions. Maintain a submission journal and duplicate protection. Reconcile uncertain submission outcomes before retrying.

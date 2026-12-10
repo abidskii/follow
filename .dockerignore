@@ -8,3 +8,5 @@ frontend/dist
 uploads
 .env
 .env.*
+*.dump
+**/client_secret_*.json

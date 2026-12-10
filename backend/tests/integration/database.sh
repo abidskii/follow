@@ -14,11 +14,18 @@ sh db/migrations/run.sh
 wait "$first"
 export APP_DB_PASSWORD="$(openssl rand -hex 24)"
 psql -X -v ON_ERROR_STOP=1 -f db/migrations/runtime.sql
+# Provisioning must fail closed if a pre-existing runtime role is privileged.
+psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE reject_runtime CREATEDB"
+if psql -X -v ON_ERROR_STOP=1 -f db/migrations/runtime.sql; then
+    echo "Unexpectedly accepted a privileged runtime role" >&2
+    exit 1
+fi
+psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE reject_runtime NOCREATEDB"
 PGUSER=reject_runtime psql -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE company bigint; app bigint;
 BEGIN
-    ASSERT (SELECT count(*) = 2 FROM schema_migrations);
+    ASSERT (SELECT count(*) = 4 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');
@@ -42,7 +49,23 @@ BEGIN
 END $$;
 SQL
 python3 backend/tests/integration/applications.py
+python3 backend/tests/integration/classification.py
+python3 backend/tests/integration/jobs.py
 PGUSER=reject_runtime "$gmail_binary"
+python3 backend/tests/integration/release.py
+pg_dump --format=custom --file="$scratch/restore.dump" "$PGDATABASE"
+createdb release_restore
+pg_restore --exit-on-error --single-transaction --dbname=release_restore "$scratch/restore.dump"
+PGDATABASE=release_restore sh db/migrations/run.sh
+PGDATABASE=release_restore PGUSER=reject_runtime psql -X -v ON_ERROR_STOP=1 <<'SQL'
+DO $$ BEGIN
+    ASSERT EXISTS (SELECT FROM applications WHERE job_title='private-title-marker');
+    ASSERT NOT EXISTS (
+      SELECT FROM applications a LEFT JOIN LATERAL
+        (SELECT to_status FROM application_status_history WHERE application_id=a.id
+         ORDER BY id DESC LIMIT 1) h ON true WHERE h.to_status IS DISTINCT FROM a.status);
+END $$;
+SQL
 psql -X -v ON_ERROR_STOP=1 -c "UPDATE schema_migrations SET checksum = 'changed'"
 if sh db/migrations/run.sh; then
     echo 'Expected checksum mismatch' >&2

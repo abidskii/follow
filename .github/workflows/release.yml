@@ -1,0 +1,63 @@
+name: Verify and release
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libjsoncpp-dev libpq-dev libsodium-dev libcurl4-openssl-dev libgtest-dev uuid-dev libssl-dev zlib1g-dev postgresql
+          echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
+      - run: cmake --preset dev && cmake --build --preset dev --parallel 2 && ctest --preset dev
+      - run: npm ci --prefix frontend && npm run build --prefix frontend
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash deploy/docker/smoke.sh follow-tested:release
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: docker save follow-tested:release | gzip > "$RUNNER_TEMP/image.tar.gz"
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-image
+          path: ${{ runner.temp }}/image.tar.gz
+          retention-days: 1
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i image.tar.gz
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          docker tag follow-tested:release "$image"
+          docker push "$image"

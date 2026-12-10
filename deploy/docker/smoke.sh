@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Uses a fresh project, database volume, passwords and an ephemeral host port.
+set -euo pipefail
+trap 'echo "Smoke check failed at line $LINENO" >&2' ERR
+cd "$(dirname "$0")/../.."
+project="follow-smoke-$(openssl rand -hex 8)"
+export POSTGRES_PASSWORD="$(openssl rand -hex 32)" APP_DB_PASSWORD="$(openssl rand -hex 32)"
+export POSTGRES_USER=reject POSTGRES_DB=reject APP_HOST_PORT=0 APP_PUBLIC_ORIGIN=https://localhost:8443
+export APP_IMAGE="${1:-$project:local}"
+build_flag=--build
+if [[ -n ${SMOKE_PREBUILT_IMAGE:-} ]]; then
+  export APP_IMAGE="$SMOKE_PREBUILT_IMAGE"
+  build_flag=--no-build
+fi
+unset GMAIL_TOKEN_KEY GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET LLM_ENDPOINT LLM_API_KEY
+compose=(docker compose --env-file /dev/null -p "$project")
+scratch=$(mktemp -d)
+cleanup() {
+  docker rm -f "$project-ingress" >/dev/null 2>&1 || true
+  "${compose[@]}" down --volumes --remove-orphans >/dev/null
+  rm -rf "$scratch"
+}
+trap cleanup EXIT
+"${compose[@]}" up -d "$build_flag" --wait
+address=$("${compose[@]}" port app 8080)
+[[ $address == 127.0.0.1:* ]]
+base="http://$address"
+curl -fsS "$base/" | grep -q 'id="root"'
+curl -fsS "$base/health/live" >/dev/null
+test "$("${compose[@]}" exec -T app id -u)" = 65534
+row=$(curl -fsS -H 'Content-Type: application/json' -d '{"companyName":"Release fixture","jobTitle":"Engineer"}' "$base/api/v1/applications")
+id=$(python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])' <<< "$row")
+"${compose[@]}" stop db
+test "$(curl -s -o /dev/null -w '%{http_code}' "$base/health/ready")" = 503
+curl -fsS "$base/health/live" >/dev/null
+"${compose[@]}" start db
+"${compose[@]}" restart app
+base="http://$("${compose[@]}" port app 8080)"
+curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/health/ready" >/dev/null
+curl -fsS "$base/api/v1/applications/$id/history" | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["toStatus"]=="saved"'
+
+# Verify the supplied ingress using a temporary local CA and synthetic login.
+password=$(openssl rand -hex 24)
+hash=$(printf '%s' "$password" | docker run --rm -i caddy:2-alpine caddy hash-password)
+docker run -d --name "$project-ingress" --network "${project}_default" \
+  -p 127.0.0.1::8443 -e TRACKER_HOST=localhost:8443 -e TRACKER_UPSTREAM=app:8080 \
+  -e TRACKER_PASSWORD_HASH="$hash" -v "$PWD/deploy/ingress/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine >/dev/null
+port=$(docker port "$project-ingress" 8443/tcp)
+for _ in {1..30}; do
+  if docker cp "$project-ingress:/data/caddy/pki/authorities/local/root.crt" "$scratch/root.crt" 2>/dev/null; then break; fi
+  sleep 1
+done
+https=(curl --cacert "$scratch/root.crt" --connect-to "localhost:8443:$port")
+for path in / /api/v1/applications /api/v1/gmail/callback; do
+  test "$("${https[@]}" -s -o /dev/null -w '%{http_code}' "https://localhost:8443$path")" = 401
+done
+"${https[@]}" -fsS -u "operator:$password" https://localhost:8443/api/v1/dashboard >/dev/null

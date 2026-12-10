@@ -1,0 +1,56 @@
+#include "repositories/ClassificationRepository.h"
+namespace reject {
+bool ClassificationRepository::lock() {
+  return query("SELECT pg_try_advisory_xact_lock(723645984) AS ok")[0]["ok"] ==
+         "t";
+}
+Json::Value ClassificationRepository::next(const std::string &mailbox, const std::string &id) {
+  auto rows =
+      query("SELECT m.mailbox,m.message_id,m.sender,m.subject,m.snippet FROM "
+            "gmail_messages m LEFT JOIN email_classifications c "
+            "USING(mailbox,message_id) WHERE c.message_id IS NULL AND ($1='' OR (m.mailbox=$1 AND m.message_id=$2)) ORDER BY "
+            "received_at DESC,m.message_id LIMIT 1 FOR KEY SHARE OF m",{mailbox,id});
+  return rows.empty() ? Json::Value{} : rows[0];
+}
+Json::Value ClassificationRepository::matches(const Classification &c,
+                                              const std::string &evidence) {
+  return query("SELECT a.id::text FROM applications a JOIN companies c ON "
+               "c.id=a.company_id WHERE lower(c.name)=lower(trim($1)) AND "
+               "lower(a.job_title)=lower(trim($2)) AND "
+               "strpos(lower($3),lower(c.name))>0 AND "
+               "strpos(lower($3),lower(a.job_title))>0 ORDER BY a.id LIMIT 2",
+               {c.company, c.title, evidence});
+}
+void ClassificationRepository::save(const Json::Value &mail,
+                                    const Classification &c,
+                                    const std::string &model,
+                                    const std::string &decision,
+                                    const std::string &id) {
+  query("INSERT INTO "
+        "email_classifications(mailbox,message_id,kind,company,title,model,"
+        "decision,application_id) "
+        "VALUES($1,$2,$3,$4,$5,$6,$7,nullif($8,'')::bigint)",
+        {mail["mailbox"].asString(), mail["message_id"].asString(), c.kind,
+         c.company, c.title, model, decision, id});
+}
+Json::Value ClassificationRepository::reviews() {
+  return query(
+      "SELECT c.mailbox,c.message_id AS "
+      "id,m.subject,m.sender,m.snippet,c.kind,c.company,c.title FROM "
+      "email_classifications c JOIN gmail_messages m USING(mailbox,message_id) "
+      "WHERE c.decision='review' OR (c.decision='matched' AND c.application_id "
+      "IS NULL) ORDER BY m.received_at DESC,c.message_id LIMIT 50");
+}
+bool ClassificationRepository::resolve(const std::string &mailbox,
+                                       const std::string &message,
+                                       const std::string &id) {
+  return !query("UPDATE email_classifications SET "
+                "application_id=nullif($3,'')::bigint,decision=CASE WHEN $3='' "
+                "THEN 'ignored' ELSE 'matched' END WHERE mailbox=$1 AND "
+                "message_id=$2 AND (decision='review' OR (decision='matched' "
+                "AND application_id IS NULL)) AND ($3='' OR EXISTS(SELECT FROM "
+                "applications WHERE id=nullif($3,'')::bigint)) RETURNING 1",
+                {mailbox, message, id})
+              .empty();
+}
+} // namespace reject

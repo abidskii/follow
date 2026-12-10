@@ -173,10 +173,11 @@ void GmailService::disconnect() const {
   }
   repo.disconnect();
 }
-Json::Value GmailService::sync() const {
+Json::Value GmailService::sync(const std::string &expectedMailbox) const {
   GmailRepository repo;
   lock(repo);
   auto info = repo.connectionInfo();
+  if (!expectedMailbox.empty() && info["mailbox"]!=expectedMailbox) throw ApiError(409,"Mailbox changed");
   if (info["refresh_secret"].isNull())
     throw ApiError(409, "Connect Gmail to synchronize");
   auto secret = open(info["refresh_secret"].asString());

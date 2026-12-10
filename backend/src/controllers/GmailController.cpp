@@ -1,7 +1,11 @@
 #include "controllers/GmailController.h"
+#include "repositories/ClassificationRepository.h"
 #include "repositories/GmailRepository.h"
+#include "repositories/JobRepository.h"
 #include "services/ApplicationService.h"
+#include "services/ClassificationService.h"
 #include "services/GmailService.h"
+#include <charconv>
 #include <drogon/drogon.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 
@@ -15,10 +19,48 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
   if (req->method() == Post &&
       (req->getHeader("content-type") != "application/json" ||
        !req->getJsonObject() || !req->getJsonObject()->isObject() ||
-       !req->getJsonObject()->empty()))
+       (action != "review" && !req->getJsonObject()->empty())))
     throw ApiError(400, "Expected an empty JSON object");
   if (action != "callback" && !req->query().empty())
     throw ApiError(400, "Unexpected query parameter");
+  if (action == "jobs")
+    return HttpResponse::newHttpJsonResponse(JobRepository{}.latest());
+  if (action == "queue-sync" || action == "queue-classify") {
+    auto result =
+        JobRepository{}.enqueue(action == "queue-sync" ? "sync" : "classify");
+    auto response = HttpResponse::newHttpJsonResponse(result);
+    response->setStatusCode(k202Accepted);
+    return response;
+  }
+  if (action == "classify") {
+    HttpLlmClient client;
+    return HttpResponse::newHttpJsonResponse(
+        classifyNext(client, client.model));
+  }
+  if (action == "reviews")
+    return HttpResponse::newHttpJsonResponse(
+        ClassificationRepository{}.reviews());
+  if (action == "review") {
+    auto body = req->getJsonObject();
+    if (body->size() != 3)
+      throw ApiError(400, "Expected mailbox, message and application ID");
+    for (auto field : {"mailbox", "message", "applicationId"})
+      if (!(*body)[field].isString() ||
+          (*body)[field].asString().size() > 512 ||
+          (*body)[field].asString().find('\0') != std::string::npos)
+        throw ApiError(400, "Invalid review fields");
+    auto id = (*body)["applicationId"].asString();
+    if (!id.empty()) {
+      long long n{};
+      auto [end, error] = std::from_chars(id.data(), id.data() + id.size(), n);
+      if (error != std::errc{} || end != id.data() + id.size() || n < 1)
+        throw ApiError(400, "Invalid application ID");
+    }
+    if (!ClassificationRepository{}.resolve((*body)["mailbox"].asString(),
+                                            (*body)["message"].asString(), id))
+      throw ApiError(409, "Review or application no longer available");
+    return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));
+  }
   if (action == "status")
     return HttpResponse::newHttpJsonResponse(GmailRepository{}.status());
   auto config = GmailConfig::environment();
@@ -69,7 +111,8 @@ void registerGmailRoutes() {
   using namespace drogon;
   static trantor::ConcurrentTaskQueue workers(2, "gmail");
   for (std::string action :
-       {"status", "callback", "connect", "sync", "disconnect"}) {
+       {"queue-sync", "queue-classify", "jobs", "classify", "reviews", "review",
+        "status", "callback", "connect", "sync", "disconnect"}) {
     app().registerHandler(
         base + action,
         [](const HttpRequestPtr &req,
@@ -88,7 +131,10 @@ void registerGmailRoutes() {
             reply(resp);
           });
         },
-        {action == "status" || action == "callback" ? Get : Post});
+        {action == "jobs" || action == "reviews" || action == "status" ||
+                 action == "callback"
+             ? Get
+             : Post});
   }
 }
 } // namespace reject

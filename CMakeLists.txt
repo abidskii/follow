@@ -40,6 +40,11 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 pkg_check_modules(CURLCLIENT REQUIRED IMPORTED_TARGET libcurl)
 add_library(reject_gmail
+    backend/src/services/JobWorkers.cpp
+    backend/src/repositories/JobRepository.cpp
+    backend/src/services/ClassificationService.cpp
+    backend/src/services/LlmClient.cpp
+    backend/src/repositories/ClassificationRepository.cpp
     backend/src/services/GmailService.cpp
     backend/src/services/GoogleHttp.cpp
     backend/src/repositories/GmailRepository.cpp
@@ -47,6 +52,7 @@ add_library(reject_gmail
 target_link_libraries(reject_gmail PUBLIC reject_health PostgreSQL::PostgreSQL PkgConfig::SODIUM PkgConfig::CURLCLIENT)
 
 add_executable(reject_api backend/src/app/main.cpp
+    backend/src/app/HttpBoundary.cpp
     backend/src/controllers/GmailController.cpp
     backend/src/controllers/ApplicationController.cpp
     backend/src/services/ApplicationService.cpp

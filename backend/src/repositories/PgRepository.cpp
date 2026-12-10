@@ -1,4 +1,5 @@
 #include "repositories/PgRepository.h"
+#include "services/JobWorkers.h"
 #include <stdexcept>
 namespace reject {
 PgRepository::PgRepository()
@@ -8,6 +9,20 @@ PgRepository::PgRepository()
 }
 Json::Value PgRepository::query(const std::string &sql,
                                 const std::vector<std::string> &args) {
+  // Bound database work by the same deadline as provider I/O. Short statement
+  // waits also allow an interrupted attempt to release its transaction
+  // promptly.
+  if (int remaining = remainingJobMillis()) {
+    auto timeout = std::to_string(std::min(remaining, 3000));
+    const char *value = timeout.c_str();
+    std::unique_ptr<PGresult, decltype(&PQclear)> configured(
+        PQexecParams(connection.get(),
+                     "SELECT set_config('statement_timeout',$1,false)", 1,
+                     nullptr, &value, nullptr, nullptr, 0),
+        PQclear);
+    if (PQresultStatus(configured.get()) != PGRES_TUPLES_OK)
+      throw std::runtime_error("database unavailable");
+  }
   std::vector<const char *> values;
   for (const auto &value : args)
     values.push_back(value.c_str());

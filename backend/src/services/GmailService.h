@@ -33,7 +33,7 @@ public:
   Authorization authorize() const;
   void callback(const std::string &cookie, const std::string &state,
                 const std::string &code) const;
-  Json::Value sync() const;
+  Json::Value sync(const std::string &expectedMailbox = {}) const;
   void disconnect() const;
 };
 } // namespace reject

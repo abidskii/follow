@@ -1,3 +1,5 @@
+import { JobButton } from './JobButton';
+import { Classification } from "./Classification";
 import { useEffect, useState } from 'react';
 import { api, message } from './api';
 
@@ -23,7 +25,7 @@ export function Gmail() {
       .catch(e => { if (!controller.signal.aborted) setError(message(e)); });
     return () => controller.abort();
   }, [revision]);
-  async function run(operation: 'connect' | 'sync' | 'disconnect') {
+  async function run(operation: 'connect' | 'disconnect') {
     setBusy(operation);
     setError('');
     setNotice('');
@@ -31,13 +33,6 @@ export function Gmail() {
       if (operation === 'connect') {
         const { url } = await api<{ url: string }>('/gmail/connect', action);
         window.location.assign(url);
-      } else if (operation === 'sync') {
-        let more = true;
-        while (more) {
-          const page = await api<{ more: boolean }>('/gmail/sync', action);
-          more = page.more;
-        }
-        setNotice('Sync complete.');
       } else {
         await api('/gmail/disconnect', action);
         setConfirm(false);
@@ -57,7 +52,7 @@ export function Gmail() {
       : 'Connect a mailbox to import message dates, senders, subjects, and previews with read-only access.'}</p>
     {connection && <div className="gmail-actions">
       {connection.connected
-        ? <button disabled={!!busy} onClick={() => run('sync')}>{busy === 'sync' ? 'Syncing…' : 'Sync Gmail'}</button>
+        ? <JobButton kind="sync" onComplete={()=>setRevision(n=>n+1)}/>
         : <button disabled={!!busy} onClick={() => run('connect')}>{connection.mailbox ? 'Reconnect Gmail' : 'Connect Gmail'}</button>}
       {connection.mailbox && !confirm && <button disabled={!!busy} onClick={() => setConfirm(true)}>Disconnect</button>}
       {confirm && <><p>Revoke access and delete all locally imported messages?</p>
@@ -74,5 +69,6 @@ export function Gmail() {
     </details>}
     {error && <p role="alert">{error} {!connection && <button onClick={() => { setError(''); setRevision(n => n + 1); }}>Retry</button>}</p>}
     <p role="status">{notice}</p>
+    {connection?.mailbox && <Classification key={connection.mailbox}/>}
   </section>;
 }

@@ -1,0 +1,8 @@
+{$TRACKER_HOST} {
+    basic_auth {
+        operator {$TRACKER_PASSWORD_HASH}
+    }
+    reverse_proxy {$TRACKER_UPSTREAM:127.0.0.1:8080} {
+        header_up -Authorization
+    }
+}

@@ -1,3 +1,4 @@
+#include "services/JobWorkers.h"
 #include "services/ApplicationService.h"
 #include "services/GmailService.h"
 #include <curl/curl.h>
@@ -42,6 +43,7 @@ GoogleReply requestGoogle(const std::string &url, const std::string &form,
     curl_easy_setopt(h, CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
     curl_easy_setopt(h, CURLOPT_XOAUTH2_BEARER, bearer.c_str());
   }
+  prepareJobRequest(h, true);
   if (curl_easy_perform(h) != CURLE_OK)
     throw ApiError(502, "Could not reach Gmail");
   long status{};
