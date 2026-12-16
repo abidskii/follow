@@ -106,6 +106,7 @@ HttpResponsePtr errorResponse(const ApiError &e) {
   error["code"] = e.status == 400   ? "invalid_input"
                   : e.status == 404 ? "not_found"
                   : e.status == 409 ? "version_conflict"
+                  : e.status == 503 ? "busy"
                                     : "internal_error";
   error["message"] = e.what();
   if (!e.field.empty())
@@ -117,6 +118,12 @@ HttpResponsePtr errorResponse(const ApiError &e) {
 void dispatch(HttpRequestPtr req, Reply reply, std::string id = {},
               bool history = false) {
   static trantor::ConcurrentTaskQueue workers(4, "application-db");
+  if (workers.getTaskCount() >= 32) {
+    auto response = errorResponse(ApiError(503, "Application service is busy"));
+    response->addHeader("Retry-After", "1");
+    reply(response);
+    return;
+  }
   workers.runTaskInQueue([req, reply, id, history] {
     HttpResponsePtr response;
     try {

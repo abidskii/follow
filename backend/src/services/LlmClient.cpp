@@ -88,6 +88,7 @@ Classification HttpLlmClient::classify(const Json::Value &email) const {
     curl_easy_setopt(h.get(), CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
     curl_easy_setopt(h.get(), CURLOPT_XOAUTH2_BEARER, key.c_str());
   }
+  curl_easy_setopt(h.get(), CURLOPT_CONNECTTIMEOUT, 5L);
   curl_easy_setopt(h.get(), CURLOPT_TIMEOUT, 60L);
   curl_easy_setopt(h.get(), CURLOPT_NOSIGNAL, 1L);
   curl_easy_setopt(h.get(), CURLOPT_WRITEFUNCTION, append);

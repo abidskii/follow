@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 840 840">
+  <style>
+    path { fill: #fff; stroke: #625966; stroke-width: 84; stroke-linejoin: round; paint-order: stroke fill; }
+    @media (prefers-color-scheme: dark) { path { fill: #12121a; stroke: #c8c4c0; } }
+  </style>
+  <!-- JetBrainsMono Nerd Font ExtraBold, uppercase F. -->
+  <path transform="translate(115 785) scale(1 -1)"
+        d="M70 0V730H540V590H218V428H514V288H220V0Z"/>
+</svg>

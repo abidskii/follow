@@ -11,6 +11,7 @@ public:
   void disconnect();
   void checkpoint(const std::string &history, const std::string &snapshot,
                   const std::string &page);
+  bool recordProgress(const Json::Value &job, int processed, int imported);
   void startScan();
   void finishScan();
   void erase(const std::string &mailbox, const std::string &id);

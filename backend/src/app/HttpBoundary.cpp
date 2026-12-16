@@ -51,8 +51,13 @@ void configureHttpBoundary(const std::string &publicOrigin) {
             "Content-Security-Policy",
             "default-src 'self'; style-src 'self' 'unsafe-inline'; "
             "frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+        response->addHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+        response->addHeader("Cross-Origin-Resource-Policy", "same-origin");
         if (req->path().starts_with("/api/"))
           response->addHeader("Cache-Control", "no-store");
+        else if (req->path() == "/" || req->path() == "/index.html" ||
+                 req->path() == "/theme.js")
+          response->addHeader("Cache-Control", "no-cache");
       });
 }
 } // namespace reject

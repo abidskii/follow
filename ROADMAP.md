@@ -77,7 +77,7 @@ Release implementation and verification are recorded under phase 9.
 
 ## 5. Analytics
 
-**Complete.** Open Analytics from the dashboard header for lifetime submission counts, response and interview rates, and a monthly history chart. The chart switches between submissions, first responses, and first interviews for the current and preceding five UTC calendar months. Months without activity show zero.
+**Complete.** Open the separate Analytics page from the main navigation for lifetime submission counts, response and interview rates, and a monthly history chart. The chart switches between submissions, first responses, and first interviews for the current and preceding five UTC calendar months. Months without activity show zero.
 
 `GET /api/v1/analytics` aggregates the status history of existing applications in one PostgreSQL query. Each application contributes once per milestone, on its earliest qualifying timestamp. Applied, assessment, interview, offer, or rejection establishes submission. Assessment, interview, offer, or rejection establishes a response. Interview requires a recorded interview status. A later withdrawal preserves earlier milestones. Deleting the application removes its contributions. Both lifetime rates divide by submitted applications and return null when the denominator is zero.
 
@@ -85,7 +85,7 @@ Reverified on December 8, 2026 with the development CMake build, both CTest case
 
 ## 6. Gmail integration
 
-**Implemented.** Open Gmail on the dashboard to connect one mailbox, start a sync, inspect the ten most recent imports, or disconnect. The initial scan covers the whole mailbox, including spam and trash. It stores message and thread IDs, date, sender, subject, and the available preview. Subsequent syncs retrieve additions and deletions from Gmail history. Each page commits its messages and cursor together. The mailbox and message ID form a unique key. An expired history cursor triggers a new scan. Disconnecting revokes access and deletes local imports.
+**Implemented.** Select Gmail in the main navigation to connect one mailbox, start a sync, inspect the ten most recent imports, or disconnect. Only messages in Inbox are imported. Spam, Trash and archived mail are excluded. Migration 005 resets the old mailbox checkpoint and hides unverified imports. Run Sync Gmail after upgrading. The full scan preserves matches for existing Inbox messages and removes other local imports and their classifications without changing Gmail or applications. It stores message and thread IDs, date, sender, subject, and the available preview. Subsequent syncs track additions, deletions and changes to Inbox, Spam and Trash labels. Each page commits its messages and cursor together. The mailbox and message ID form a unique key. An expired history cursor triggers a new scan. Disconnecting revokes access and deletes local imports.
 
 ### Connect a mailbox
 
@@ -121,6 +121,8 @@ Verified with the CMake development build, CTest, frontend type checking, and th
 
 The queue endpoints are `POST /api/v1/gmail/queue-sync` and `POST /api/v1/gmail/queue-classify` with an empty JSON object. They return HTTP 202 with the job ID and state. Concurrent submissions share the active job of the same kind. `GET /api/v1/gmail/jobs` returns the latest job per kind. The existing single-page and single-message endpoints retain their synchronous contracts.
 
+Migration 006 adds progress counters and queue time. The Gmail page shows an indeterminate bar, elapsed time and counts from the latest sync. The navigation spinner stays visible during an active sync. The jobs endpoint reports `processed` (Inbox messages checked, including known messages), `imported` (new local imports) and `elapsedSeconds` (including queue time and retries, null for legacy completed jobs). Counters update with each committed page. The same message can be checked again during history catch-up.
+
 Migration 004 stores job state, attempt count, lease expiry, and claim generation. Workers claim eligible rows using PostgreSQL row locks and SKIP LOCKED. Generation checks prevent a replaced worker from finishing another worker’s claim. Execution is at least once. Replays use the Gmail checkpoint and the unique classification for the pinned message. A crash after an external request can repeat that request.
 
 | Setting | Default | Behavior |
@@ -134,11 +136,15 @@ The PostgreSQL integration suite uses concurrent clients, four worker threads, a
 
 ## 9. Production readiness
 
+**Phase 9 review, December 15, 2026.** Retained the private single-operator model. The release now verifies the numbered migration checksums at readiness, rejects inherited runtime-role privileges and bounds HTTP queues and idle transactions. PostgreSQL and migrations use a dedicated internal network. The release workflow exercises the compiled frontend and checks the image archive digest before publication. See the [operator runbook](README.md) for rollout, overload and recovery procedures.
+
 The private deployment uses a loopback backend with an authenticated Caddy HTTPS ingress for remote operators. The API rejects unexpected hosts and cross-origin browser writes, returns private API responses with no-store headers, and logs request IDs, route patterns, status, and duration. Compose runs the API with a read-only filesystem, limited memory and processes, dropped capabilities, and a shutdown grace period.
 
 The runtime role provisioning checks for privileged roles and sets SQL timeouts. Readiness verifies the full expected migration sequence. Database integration tests exercise transaction rollback on a history-write failure, migration compatibility, runtime privilege checks, and custom-format backup recovery into a fresh database.
 
 GitHub Actions builds and tests pull requests and main pushes. Version tags run the same checks and publish the smoke-tested image to GHCR under the source commit SHA. Deployment uses the matching migration revision. The operator runbook includes installation, authentication, secrets, monitoring, backup and recovery, release and rollback. [Production runbook](README.md)
+
+The December 15 review passed the dev preset build, all three CTest entries, clean npm install and production build, actionlint, and isolated Compose checks with PostgreSQL, Firefox and Caddy. Tests covered checksum drift, role membership, a saturated application queue, health during an outage, OAuth cookie attributes, rejected writes, rollback, backup restore, authenticated ingress, navigation and theme persistence. The hosted Chrome run and registry publication are separate CI steps.
 
 Local verification on December 10, 2026 covered the CMake development build and all CTest entries, a clean frontend install and production build, and the Docker release build. The isolated image smoke test confirmed loopback binding, UID 65534, separate readiness and liveness during a database outage, persistent history after restart, and HTTPS ingress requiring operator credentials on the dashboard, API, and OAuth callback. The hosted Actions run and GHCR publication require a repository push and release tag.
 

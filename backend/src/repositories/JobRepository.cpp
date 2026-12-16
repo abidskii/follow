@@ -12,7 +12,7 @@ Json::Value JobRepository::enqueue(const std::string &kind) {
     rows = query(R"(INSERT INTO background_jobs(kind,mailbox,message_id)
      SELECT $1,g.mailbox,m.message_id FROM gmail_connection g LEFT JOIN LATERAL
        (SELECT m.message_id FROM gmail_messages m LEFT JOIN email_classifications c USING(mailbox,message_id)
-        WHERE $1='classify' AND m.mailbox=g.mailbox AND c.message_id IS NULL
+        WHERE $1='classify' AND m.seen_in_scan AND m.mailbox=g.mailbox AND c.message_id IS NULL
         ORDER BY received_at DESC,m.message_id LIMIT 1) m ON true
      WHERE ($1='sync' AND refresh_secret IS NOT NULL) OR m.message_id IS NOT NULL
      RETURNING id::text,state)",
@@ -25,13 +25,15 @@ Json::Value JobRepository::enqueue(const std::string &kind) {
   return rows[0];
 }
 Json::Value JobRepository::latest() {
-  return query(
-      "SELECT DISTINCT ON(kind) id::text AS id,kind,state,attempts,detail FROM "
-      "background_jobs ORDER BY kind,background_jobs.id DESC");
+  return query(R"(SELECT DISTINCT ON(kind) id::text AS id,kind,state,attempts,detail,
+      processed,imported,
+      floor(extract(epoch FROM (CASE WHEN state IN ('queued','running')
+        THEN now() ELSE available_at END - queued_at)))::int AS "elapsedSeconds"
+      FROM background_jobs ORDER BY kind,background_jobs.id DESC)");
 }
 Json::Value JobRepository::claim(int timeout) {
   query("UPDATE background_jobs SET state='failed',detail='Retry limit "
-        "reached',lease_until=NULL WHERE state='running' AND "
+        "reached',lease_until=NULL,available_at=now() WHERE state='running' AND "
         "lease_until<=now() AND attempts>=3");
   auto rows = query(R"(WITH ready AS (
    SELECT id FROM background_jobs WHERE (state='queued' AND available_at<=now())
@@ -52,6 +54,6 @@ void JobRepository::finish(const Json::Value &job, const std::string &state,
         "END,lease_until=NULL "
         "WHERE id=$1 AND generation=$2 AND state='running'",
         {job["id"].asString(), job["generation"].asString(), state, detail,
-         std::to_string(delay), resetAttempts ? "true" : "false"});
+         std::to_string(state == "queued" ? delay : 0), resetAttempts ? "true" : "false"});
 }
 } // namespace reject

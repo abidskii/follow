@@ -14,7 +14,7 @@ Json::Value GmailRepository::connectionInfo() {
 }
 Json::Value GmailRepository::status() {
   auto rows = query("SELECT mailbox, refresh_secret IS NOT NULL AS connected,"
-                    "(SELECT count(*) FROM gmail_messages) AS messages FROM "
+                    "(SELECT count(*) FROM gmail_messages WHERE seen_in_scan) AS messages FROM "
                     "gmail_connection");
   Json::Value status;
   status["connected"] = !rows.empty() && rows[0]["connected"] == "t";
@@ -23,7 +23,7 @@ Json::Value GmailRepository::status() {
       rows.empty() ? 0 : std::stoll(rows[0]["messages"].asString()));
   status["recent"] = query(R"(SELECT message_id AS id, sender, subject, snippet,
     to_char(received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "receivedAt"
-    FROM gmail_messages ORDER BY received_at DESC, message_id DESC LIMIT 10)");
+    FROM gmail_messages WHERE seen_in_scan ORDER BY received_at DESC, message_id DESC LIMIT 10)");
   return status;
 }
 void GmailRepository::connect(const std::string &mailbox,
@@ -44,6 +44,14 @@ void GmailRepository::checkpoint(const std::string &history,
   query("UPDATE gmail_connection SET history_id=$1, snapshot_id=$2, "
         "page_token=$3",
         {history, snapshot, page});
+}
+bool GmailRepository::recordProgress(const Json::Value &job, int processed,
+                                     int imported) {
+  return !query(R"(UPDATE background_jobs SET processed=processed+$3,
+                   imported=imported+$4 WHERE id=$1 AND generation=$2
+                   AND kind='sync' AND state='running' RETURNING id)",
+                {job["id"].asString(), job["generation"].asString(),
+                 std::to_string(processed), std::to_string(imported)}).empty();
 }
 void GmailRepository::startScan() {
   query("UPDATE gmail_messages SET seen_in_scan=false WHERE seen_in_scan");

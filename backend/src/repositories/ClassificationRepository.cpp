@@ -8,7 +8,7 @@ Json::Value ClassificationRepository::next(const std::string &mailbox, const std
   auto rows =
       query("SELECT m.mailbox,m.message_id,m.sender,m.subject,m.snippet FROM "
             "gmail_messages m LEFT JOIN email_classifications c "
-            "USING(mailbox,message_id) WHERE c.message_id IS NULL AND ($1='' OR (m.mailbox=$1 AND m.message_id=$2)) ORDER BY "
+            "USING(mailbox,message_id) WHERE m.seen_in_scan AND c.message_id IS NULL AND ($1='' OR (m.mailbox=$1 AND m.message_id=$2)) ORDER BY "
             "received_at DESC,m.message_id LIMIT 1 FOR KEY SHARE OF m",{mailbox,id});
   return rows.empty() ? Json::Value{} : rows[0];
 }
@@ -38,8 +38,8 @@ Json::Value ClassificationRepository::reviews() {
       "SELECT c.mailbox,c.message_id AS "
       "id,m.subject,m.sender,m.snippet,c.kind,c.company,c.title FROM "
       "email_classifications c JOIN gmail_messages m USING(mailbox,message_id) "
-      "WHERE c.decision='review' OR (c.decision='matched' AND c.application_id "
-      "IS NULL) ORDER BY m.received_at DESC,c.message_id LIMIT 50");
+      "WHERE m.seen_in_scan AND (c.decision='review' OR (c.decision='matched' AND c.application_id "
+      "IS NULL)) ORDER BY m.received_at DESC,c.message_id LIMIT 50");
 }
 bool ClassificationRepository::resolve(const std::string &mailbox,
                                        const std::string &message,

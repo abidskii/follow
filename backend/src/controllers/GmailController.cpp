@@ -117,6 +117,12 @@ void registerGmailRoutes() {
         base + action,
         [](const HttpRequestPtr &req,
            std::function<void(const HttpResponsePtr &)> &&reply) {
+          if (workers.getTaskCount() >= 16) {
+            auto response = failure(503, "Gmail service is busy");
+            response->addHeader("Retry-After", "1");
+            reply(response);
+            return;
+          }
           workers.runTaskInQueue([req, reply = std::move(reply)] {
             HttpResponsePtr resp;
             try {

@@ -14,7 +14,7 @@ For a new installation, create a private `.env`. This command refuses to replace
 docker compose up --build --wait
 ```
 
-Open [the dashboard](http://127.0.0.1:8080). Create an application, open its title to edit it or inspect its status history, and use Analytics for submission and response statistics. Gmail and model credentials are optional. Stop with `docker compose down`. Keep the database volume and passwords for the next start.
+Open [the dashboard](http://127.0.0.1:8080). Create an application, open its title to edit it or inspect its status history, and use [Analytics](http://127.0.0.1:8080/#analytics) for submission and response statistics. Open [Gmail](http://127.0.0.1:8080/#gmail) to connect a mailbox, sync Inbox messages and review matches. Gmail and model credentials are optional. Stop with `docker compose down`. Keep the database volume and passwords for the next start.
 
 ## Configuration and data
 
@@ -41,11 +41,44 @@ For remote access install Caddy 2.8+ on the same trusted host, point a DNS name 
 3. Set `APP_PUBLIC_ORIGIN=https://your-hostname` in the app environment and recreate it with Compose. Keep the loopback port binding. For Gmail, update the Google client registration and `GMAIL_REDIRECT_URI` to the exact public origin followed by `/api/v1/gmail/callback`.
 4. Verify unauthenticated access to `/api/v1/dashboard` through the public URL returns 401. Sign in as `operator` and verify the dashboard loads. Caddy handles TLS and removes the ingress Authorization header before proxying. [Caddy authentication reference](https://caddyserver.com/docs/caddyfile/directives/basic_auth)
 
-The app validates the Host header and browser origins on writes. The container runs with a read-only root filesystem as UID 65534, drops Linux capabilities, and uses bounded temporary filesystems. HTTP body, connection and idle-time limits bound request handling. Runtime database sessions use a 30-second statement timeout and a five-second lock timeout. Workers apply additional attempt deadlines.
+Check the access boundary after changing the proxy, DNS or port mapping. Replace the example host with the public host. The first request must return 401. The second prompts for the operator password and must return 200. Never put the password in the URL.
+
+```bash
+curl -sS -o /dev/null -w '%{http_code}\n' https://tracker.example.org/api/v1/dashboard
+curl -sS -u operator -o /dev/null -w '%{http_code}\n' https://tracker.example.org/api/v1/dashboard
+docker compose port app 8080
+```
+
+If the first request succeeds, withdraw public access until the authentication boundary is restored. Confirm the app port reports a loopback address. Keep the Caddy upstream on the host loopback interface and keep its management endpoint private. To rotate operator credentials, generate a new hash and restart Caddy with the updated environment. Verify the old password fails. Changing the operator password does not rotate the database login or Gmail encryption key.
+
+## Runtime limits and isolation
+
+PostgreSQL and the one-shot migration service use the internal database network. Only the app also joins the default network for provider access and proxy traffic. Neither database service publishes a host port. The Docker build copies selected inputs from the checkout. Keep private files outside the frontend public and source directories, which become browser assets.
+
+The app validates the Host header and browser origins on writes. The container runs with a read-only root filesystem as UID 65534, drops Linux capabilities, and uses bounded temporary filesystems. HTTP body, connection and idle-time limits bound request handling. Compose gives the app 512 MiB of memory, a 128-process limit, an init process and a 30-second shutdown window. The migration service runs with a read-only root, no Linux capabilities, 128 MiB of memory and a 32-process limit.
+
+| Resource | Limit and operator action |
+| --- | --- |
+| Application HTTP work | Four workers and a backlog threshold of 32 pending requests. |
+| Gmail HTTP work | Two workers and a backlog threshold of 16 pending requests. Queued background jobs use the separate `JOB_WORKERS` pool. |
+| HTTP overload | A busy queue returns 503 with `Retry-After: 1`. Respect the delay. If a connection drops during a write, check the stored record or job before resubmitting. |
+| Database sessions | Runtime logins have a 30-second statement timeout, five-second lock timeout and 120-second idle transaction timeout. Inspect blocking transactions if requests time out repeatedly. |
+| Provider requests | Gmail and model connection attempts have a five-second limit. Background workers also enforce the configured attempt deadline. |
+
+For planned maintenance, stop accepting remote traffic and run `docker compose stop app` before changing database credentials or applying migrations. The next startup can resume queued work. Check Gmail job status after a forced stop because a provider request can repeat.
 
 ## Database operations and recovery
 
 Compose waits for the database and migration service before starting the API. The migration runner serializes schema changes and verifies the checksum of every applied migration. Add forward migrations for future changes. A checksum mismatch requires investigation against the deployed revision. Application version checks and history changes share a transaction. A stale mutation returns HTTP 409.
+
+Provision a dedicated `reject_runtime` login through the migration service. Provisioning refuses privileged flags, disabled logins, other role memberships, database ownership and ownership of relations in the public schema. If it fails, inspect the role and object owners with the database administrator. Avoid granting administrator privileges to get past a startup failure.
+
+The build embeds each numbered SQL file’s version and SHA-256 checksum. Readiness compares those values with the database ledger. This checks release compatibility. It does not detect arbitrary manual changes to table definitions. If readiness reports a mismatch, compare the checkout and deployed image with the recorded migration versions. Recover the original migration files and apply forward changes through the runner. Never edit the ledger to silence a mismatch.
+
+```bash
+sha256sum db/migrations/[0-9][0-9][0-9]_*.sql
+docker compose exec -T db sh -c 'psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version, checksum FROM schema_migrations ORDER BY version"'
+```
 
 Take a consistent custom-format backup with restrictive permissions. Choose a new backup filename each time. Store backups encrypted off-host along with the release revision. Keep a separate, recoverable copy of the secrets.
 
@@ -68,7 +101,7 @@ Set `POSTGRES_DB=follow_restored` in the recovery environment before running `do
 ## Monitoring and troubleshooting
 
 - `docker compose ps -a` shows service health and migration exit status. A successful one-shot migration exits with code zero.
-- `/health/live` checks the process. `/health/ready` requires a database connection and the expected set of migration versions. A database outage should produce 503 for readiness while liveness continues to return 200.
+- `/health/live` checks the process. `/health/ready` requires a database connection and matching migration versions and checksums. A database outage should produce 503 for readiness while liveness continues to return 200.
 - Use `docker compose logs --tail=100 app migrate` locally. Request logs contain generated request IDs, route patterns, status and elapsed microseconds. Compose rotates local logs at 10 MiB and retains three files per service. An API response’s `X-Request-ID` identifies its log entry. Configure proxy logging to omit query strings and authorization headers, especially on the OAuth callback.
 - For HTTP 403, check the public origin, proxy Host forwarding and browser origin. For repeated readiness failures, inspect the migration result, database connectivity and runtime login. Existing volumes keep the database owner password from initial provisioning.
 - For worker deadlines or retry failures, inspect the dashboard job state and provider configuration. During shutdown workers stop claiming jobs and interrupted work can resume on restart.
@@ -80,11 +113,13 @@ Local backend tests require a non-root user, PostgreSQL server and client tools 
 ```bash
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 npm ci --prefix frontend && npm run build --prefix frontend
-bash deploy/docker/smoke.sh
+SMOKE_BROWSER=/usr/bin/firefox bash deploy/docker/smoke.sh
 ```
 
 CTest starts disposable databases and synthetic provider fixtures. The release smoke test uses an isolated project and ephemeral port and verifies the compiled image, container user, database restart, persistence, and authenticated HTTPS ingress.
 
-GitHub Actions verifies pull requests, main pushes and version tags. A `v*` tag publishes the tested Linux image to GHCR under its source commit SHA after all checks pass. Grant the workflow permission to write repository packages and restrict who may create release tags. No host credentials are required by CI.
+Set `SMOKE_BROWSER` to an installed Firefox or Chrome executable. The browser check uses Puppeteer Core from the clean frontend install and only runs against the temporary project. It checks an existing record and its history, separate pages, theme persistence, URL filters and mobile layout. Omitting the variable skips the browser portion locally. To validate an already built image, set `SMOKE_PREBUILT_IMAGE` to its local reference. The smoke test removes its randomly named project and volume on exit.
+
+GitHub Actions verifies pull requests, main pushes and version tags. The image job requires the Chrome browser test and runs the authenticated ingress checks. Before publishing, a separate job checks the image archive against the SHA-256 digest from the image job. A `v*` tag publishes the tested Linux image to GHCR under its source commit SHA after all checks pass. Grant the workflow permission to write repository packages and restrict who may create release tags. No host credentials are required by CI.
 
 To deploy a published build, check out its matching source revision for the migration files and Compose configuration. Back up the database, set `APP_IMAGE` to the published GHCR image reference (prefer its digest), authenticate to GHCR if the package is private, then run `docker compose pull app && docker compose up -d --no-build --wait`. Verify both health endpoints and a read-only application request. For rollback, use the previous image with its matching schema. Restore the pre-upgrade backup into a separate volume when the prior release cannot read the new schema.

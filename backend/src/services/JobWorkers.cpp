@@ -46,7 +46,7 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
     AttemptScope scope(a);
     if (job["kind"] == "sync") {
       GmailService service(GmailConfig::environment());
-      more = service.sync(job["mailbox"].asString())["more"].asBool();
+      more = service.sync(job)["more"].asBool();
     } else {
       HttpLlmClient client;
       auto result =

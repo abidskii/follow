@@ -12,7 +12,8 @@ if [[ -n ${SMOKE_PREBUILT_IMAGE:-} ]]; then
   export APP_IMAGE="$SMOKE_PREBUILT_IMAGE"
   build_flag=--no-build
 fi
-unset GMAIL_TOKEN_KEY GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET LLM_ENDPOINT LLM_API_KEY
+unset GMAIL_TOKEN_KEY GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET GMAIL_REDIRECT_URI
+unset LLM_ENDPOINT LLM_API_KEY LLM_PROTOCOL LLM_MODEL JOB_WORKERS JOB_TIMEOUT_SECONDS
 compose=(docker compose --env-file /dev/null -p "$project")
 scratch=$(mktemp -d)
 cleanup() {
@@ -25,7 +26,14 @@ trap cleanup EXIT
 address=$("${compose[@]}" port app 8080)
 [[ $address == 127.0.0.1:* ]]
 base="http://$address"
-curl -fsS "$base/" | grep -q 'id="root"'
+curl -fsS -D "$scratch/headers" "$base/" | grep -q 'id="root"'
+grep -qi '^cache-control: no-cache' "$scratch/headers"
+app_id=$("${compose[@]}" ps -q app)
+db_id=$("${compose[@]}" ps -q db)
+test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$app_id")" = true
+test "$(docker inspect -f '{{len .HostConfig.PortBindings}}' "$db_id")" = 0
+test "$(docker network inspect -f '{{.Internal}}' "${project}_database")" = true
+test "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$db_id")" = 1
 curl -fsS "$base/health/live" >/dev/null
 test "$("${compose[@]}" exec -T app id -u)" = 65534
 row=$(curl -fsS -H 'Content-Type: application/json' -d '{"companyName":"Release fixture","jobTitle":"Engineer"}' "$base/api/v1/applications")
@@ -39,6 +47,10 @@ base="http://$("${compose[@]}" port app 8080)"
 curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/health/ready" >/dev/null
 curl -fsS "$base/api/v1/applications/$id/history" | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["toStatus"]=="saved"'
 
+if [[ -n ${SMOKE_BROWSER:-} ]]; then
+  node frontend/tests/release.mjs "$base"
+fi
+
 # Verify the supplied ingress using a temporary local CA and synthetic login.
 password=$(openssl rand -hex 24)
 hash=$(printf '%s' "$password" | docker run --rm -i caddy:2-alpine caddy hash-password)
@@ -51,7 +63,10 @@ for _ in {1..30}; do
   sleep 1
 done
 https=(curl --cacert "$scratch/root.crt" --connect-to "localhost:8443:$port")
-for path in / /api/v1/applications /api/v1/gmail/callback; do
+for path in / /theme.js /health/ready /api/v1/applications /api/v1/gmail/jobs /api/v1/gmail/callback; do
   test "$("${https[@]}" -s -o /dev/null -w '%{http_code}' "https://localhost:8443$path")" = 401
 done
 "${https[@]}" -fsS -u "operator:$password" https://localhost:8443/api/v1/dashboard >/dev/null
+test "$("${https[@]}" -sS -u operator:wrong -o /dev/null -w '%{http_code}' https://localhost:8443/api/v1/dashboard)" = 401
+test "$("${https[@]}" -sS -u "operator:$password" -H 'Origin: https://other.invalid' \
+  -H 'Content-Type: application/json' -d '{}' -o /dev/null -w '%{http_code}' https://localhost:8443/api/v1/applications)" = 403

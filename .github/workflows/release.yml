@@ -27,15 +27,29 @@ jobs:
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: bash deploy/docker/smoke.sh follow-tested:release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --prefix frontend
+      - name: Test release image, browser and authenticated ingress
+        run: |
+          export SMOKE_BROWSER="$(command -v google-chrome)"
+          test -x "$SMOKE_BROWSER"
+          bash deploy/docker/smoke.sh follow-tested:release
       - if: startsWith(github.ref, 'refs/tags/v')
-        run: docker save follow-tested:release | gzip > "$RUNNER_TEMP/image.tar.gz"
+        id: archive
+        run: |
+          cd "$RUNNER_TEMP"
+          docker save follow-tested:release | gzip > image.tar.gz
+          echo "sha256=$(sha256sum image.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@v4
         with:
@@ -45,6 +59,7 @@ jobs:
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: image
+    timeout-minutes: 15
     runs-on: ubuntu-24.04
     permissions:
       packages: write
@@ -53,10 +68,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: tested-image
+      - name: Verify the tested archive before loading it
+        env:
+          EXPECTED: ${{ needs.image.outputs.sha256 }}
+        run: |
+          echo "$EXPECTED  image.tar.gz" | sha256sum --check -
+          docker load -i image.tar.gz
       - env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          docker load -i image.tar.gz
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
           docker tag follow-tested:release "$image"

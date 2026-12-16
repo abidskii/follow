@@ -71,6 +71,15 @@ const Json::Value &array(const Json::Value &obj, const char *key) {
     throw ApiError(502, "Invalid Gmail message list");
   return obj[key];
 }
+bool hasLabel(const Json::Value &message, const char *label) {
+  const auto &labels = array(message, "labelIds");
+  return std::find(labels.begin(), labels.end(), Json::Value(label)) !=
+         labels.end();
+}
+bool inInbox(const Json::Value &message) {
+  return hasLabel(message, "INBOX") && !hasLabel(message, "SPAM") &&
+         !hasLabel(message, "TRASH");
+}
 } // namespace
 GmailConfig GmailConfig::environment() {
   return {env("GMAIL_CLIENT_ID"), env("GMAIL_CLIENT_SECRET"),
@@ -173,11 +182,11 @@ void GmailService::disconnect() const {
   }
   repo.disconnect();
 }
-Json::Value GmailService::sync(const std::string &expectedMailbox) const {
+Json::Value GmailService::sync(const Json::Value &job) const {
   GmailRepository repo;
   lock(repo);
   auto info = repo.connectionInfo();
-  if (!expectedMailbox.empty() && info["mailbox"]!=expectedMailbox) throw ApiError(409,"Mailbox changed");
+  if (!job.isNull() && info["mailbox"] != job["mailbox"]) throw ApiError(409,"Mailbox changed");
   if (info["refresh_secret"].isNull())
     throw ApiError(409, "Connect Gmail to synchronize");
   auto secret = open(info["refresh_secret"].asString());
@@ -214,10 +223,17 @@ Json::Value GmailService::sync(const std::string &expectedMailbox) const {
     snapshot = required(profile.body, "historyId");
   }
   const bool full = history.empty();
-  auto path = full ? "messages?maxResults=20&includeSpamTrash=true"
-                   : "history?maxResults=20&historyTypes=messageAdded&"
-                     "historyTypes=messageDeleted&startHistoryId=" +
-                         escape(history);
+  // History must include removals from Inbox. Restrict it to IDs and labels
+  // so changes elsewhere in the mailbox never return previews or headers.
+  auto path =
+      full ? "messages?maxResults=20&labelIds=INBOX&includeSpamTrash=false"
+           : "history?maxResults=20&fields=nextPageToken,historyId,"
+             "history(messagesAdded(message(id,labelIds)),messagesDeleted("
+             "message(id)),"
+             "labelsAdded(message(id),labelIds),labelsRemoved(message(id),"
+             "labelIds))"
+             "&startHistoryId=" +
+                 escape(history);
   if (!page.empty())
     path += "&pageToken=" + escape(page);
   auto list = get(path);
@@ -228,37 +244,67 @@ Json::Value GmailService::sync(const std::string &expectedMailbox) const {
     return result;
   }
   success(list);
-  std::map<string, bool> present;
+  enum class Action { Import, Remove, CheckLabels };
+  std::map<string, Action> changes;
   if (full) {
     for (const auto &msg : array(list.body, "messages"))
-      present[required(msg, "id")] = true;
+      changes[required(msg, "id")] = Action::Import;
   } else {
     for (const auto &event : array(list.body, "history")) {
-      for (const auto &add : array(event, "messagesAdded"))
-        present[required(add["message"], "id")] = true;
+      for (const auto &add : array(event, "messagesAdded")) {
+        const auto &msg = add["message"];
+        changes[required(msg, "id")] = !msg.isMember("labelIds")
+                                           ? Action::CheckLabels
+                                       : inInbox(msg) ? Action::Import
+                                                      : Action::Remove;
+      }
+      for (auto key : {"labelsAdded", "labelsRemoved"}) {
+        for (const auto &change : array(event, key)) {
+          if (hasLabel(change, "INBOX") || hasLabel(change, "SPAM") ||
+              hasLabel(change, "TRASH"))
+            changes[required(change["message"], "id")] = Action::CheckLabels;
+        }
+      }
       for (const auto &removed : array(event, "messagesDeleted"))
-        present[required(removed["message"], "id")] = false;
+        changes[required(removed["message"], "id")] = Action::Remove;
     }
   }
   repo.beginWrite();
   if (full && page.empty())
     repo.startScan();
-  for (const auto &[id, exists] : present) {
-    if (!exists) {
+  int known = 0, imported = 0;
+  for (auto &[id, action] : changes) {
+    if (action == Action::CheckLabels) {
+      auto labels =
+          get("messages/" + escape(id) + "?format=minimal&fields=id,labelIds");
+      if (labels.status == 404) {
+        action = Action::Remove;
+      } else {
+        success(labels);
+        if (required(labels.body, "id") != id)
+          throw ApiError(502, "Unexpected Gmail message");
+        action = inInbox(labels.body) ? Action::Import : Action::Remove;
+      }
+    }
+    if (action == Action::Remove) {
       repo.erase(mailbox, id);
       continue;
     }
-    if (repo.known(mailbox, id, full))
+    if (repo.known(mailbox, id, full)) {
+      ++known;
       continue;
-    auto msg =
-        get("messages/" + escape(id) +
-            "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
-            "&fields=id,threadId,internalDate,snippet,payload(headers)");
+    }
+    auto msg = get(
+        "messages/" + escape(id) +
+        "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+        "&fields=id,labelIds,threadId,internalDate,snippet,payload(headers)");
     if (msg.status == 404)
       continue;
     success(msg);
     if (required(msg.body, "id") != id)
       throw ApiError(502, "Unexpected Gmail message");
+    if (!inInbox(msg.body))
+      continue;
     string sender, subject;
     for (const auto &header : array(msg.body["payload"], "headers")) {
       auto name = required(header, "name");
@@ -269,6 +315,7 @@ Json::Value GmailService::sync(const std::string &expectedMailbox) const {
       if (name == "subject")
         subject = header["value"].asString();
     }
+    ++imported;
     repo.insert(mailbox, id, required(msg.body, "threadId"),
                 required(msg.body, "internalDate"), sender, subject,
                 msg.body.get("snippet", "").asString());
@@ -280,6 +327,9 @@ Json::Value GmailService::sync(const std::string &expectedMailbox) const {
     history = full ? snapshot : required(list.body, "historyId");
     snapshot.clear();
   }
+  // Commit counters and the page cursor together, even across worker retries.
+  if (!job.isNull() && !repo.recordProgress(job, known + imported, imported))
+    throw ApiError(409, "Sync job was replaced");
   repo.checkpoint(history, snapshot, next);
   repo.commit();
   // Catch changes made during a full scan before declaring the mailbox current.

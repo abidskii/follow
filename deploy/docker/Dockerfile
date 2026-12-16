@@ -2,7 +2,9 @@ FROM node:24.14.1-trixie-slim AS frontend
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
-COPY frontend/ ./
+COPY frontend/tsconfig.json frontend/vite.config.ts frontend/index.html ./
+COPY frontend/src/ ./src/
+COPY frontend/public/ ./public/
 RUN npm run build
 
 FROM gcc:14.3.0-trixie AS backend
@@ -11,7 +13,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt CMakePresets.json ./
-COPY backend/ ./backend/
+COPY db/migrations/ ./db/migrations/
+COPY backend/src/ ./backend/src/
 RUN cmake --preset release && cmake --build --preset release --parallel 2
 
 FROM debian:trixie-slim

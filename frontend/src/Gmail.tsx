@@ -1,4 +1,6 @@
-import { JobButton } from './JobButton';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { JobButton, SyncProgress } from './JobButton';
 import { Classification } from "./Classification";
 import { useEffect, useState } from 'react';
 import { api, message } from './api';
@@ -45,30 +47,52 @@ export function Gmail() {
       setRevision(n => n + 1);
     }
   }
-  return <section className="panel analytics" aria-labelledby="gmail">
-    <h2 id="gmail">Gmail</h2>
-    <p>{connection?.mailbox
-      ? `${connection.mailbox} · ${connection.messages} imported messages`
-      : 'Connect a mailbox to import message dates, senders, subjects, and previews with read-only access.'}</p>
-    {connection && <div className="gmail-actions">
-      {connection.connected
-        ? <JobButton kind="sync" onComplete={()=>setRevision(n=>n+1)}/>
-        : <button disabled={!!busy} onClick={() => run('connect')}>{connection.mailbox ? 'Reconnect Gmail' : 'Connect Gmail'}</button>}
-      {connection.mailbox && !confirm && <button disabled={!!busy} onClick={() => setConfirm(true)}>Disconnect</button>}
-      {confirm && <><p>Revoke access and delete all locally imported messages?</p>
-        <button disabled={!!busy} onClick={() => run('disconnect')}>Confirm disconnect</button>
-        <button disabled={!!busy} onClick={() => setConfirm(false)}>Cancel</button></>}
+  return <main className="wrap gmail-page">
+    <div className="hero">
+      <div>
+        <h1>Gmail</h1>
+        <p>Sync your Gmail Inbox, find job updates and review application matches.</p>
+      </div>
+      {connection?.connected && <JobButton kind="sync" onComplete={() => setRevision(n => n + 1)}/>}
+    </div>
+    {error && <p role="alert">{error} <Button variant="outline" onClick={() => { setError(''); setRevision(n => n + 1); }}>Retry</Button></p>}
+    {notice && <p role="status">{notice}</p>}
+    {connection?.mailbox && <SyncProgress/>}
+    {!connection && !error && <p role="status">Loading mailbox…</p>}
+    {connection && <section className="panel mailbox" aria-label="Mailbox">
+      <div>
+        <div className="mailbox-title">
+          <h2>{connection.mailbox || 'Connect your Gmail account'}</h2>
+          <Badge variant="secondary">{connection.connected ? 'Connected' : connection.mailbox ? 'Reconnect required' : 'Not connected'}</Badge>
+        </div>
+        <p>{connection.mailbox
+          ? connection.messages.toLocaleString() + ' Inbox messages · Read-only access'
+          : 'Follow reads message dates, senders, subjects and previews. It cannot send, edit or delete your email.'}</p>
+      </div>
+      <div className="gmail-actions">
+        {!connection.connected && <Button disabled={!!busy} onClick={() => run('connect')}>
+          {connection.mailbox ? 'Reconnect Gmail' : 'Connect Gmail'}
+        </Button>}
+        {connection.mailbox && !confirm && <Button variant="outline" disabled={!!busy} onClick={() => setConfirm(true)}>Disconnect</Button>}
+      </div>
+      {confirm && <div className="gmail-actions">
+        <p>Revoke access and delete all locally imported messages?</p>
+        <Button variant="destructive" disabled={!!busy} onClick={() => run('disconnect')}>Confirm disconnect</Button>
+        <Button variant="outline" disabled={!!busy} onClick={() => setConfirm(false)}>Cancel</Button>
+      </div>}
+    </section>}
+    {connection?.mailbox && <div className="gmail-grid">
+      <section className="panel" aria-labelledby="imports">
+        <h2 id="imports">Recent imports</h2>
+        {connection.recent.length === 0
+          ? <p>{connection.connected ? 'Select Sync Gmail to import your Inbox. Spam, Trash and archived messages are excluded.' : 'Reconnect Gmail to import messages.'}</p>
+          : <ul>{connection.recent.map(mail => <li key={mail.id} className="gmail-message">
+              <strong>{mail.subject || 'No subject'}</strong>
+              <small>{mail.sender} · {new Date(mail.receivedAt).toLocaleDateString()}</small>
+              <p>{mail.snippet}</p>
+            </li>)}</ul>}
+      </section>
+      <Classification key={connection.mailbox}/>
     </div>}
-    {!!connection?.recent.length && <details>
-      <summary>Recent imports ({connection.recent.length})</summary>
-      <ul>{connection.recent.map(mail => <li key={mail.id} className="gmail-message">
-        <strong>{mail.subject || 'No subject'}</strong>
-        <small>{mail.sender} · {new Date(mail.receivedAt).toLocaleDateString()}</small>
-        <p>{mail.snippet}</p>
-      </li>)}</ul>
-    </details>}
-    {error && <p role="alert">{error} {!connection && <button onClick={() => { setError(''); setRevision(n => n + 1); }}>Retry</button>}</p>}
-    <p role="status">{notice}</p>
-    {connection?.mailbox && <Classification key={connection.mailbox}/>}
-  </section>;
+  </main>;
 }

@@ -1,4 +1,6 @@
+#include "repositories/ClassificationRepository.h"
 #include "repositories/GmailRepository.h"
+#include "repositories/JobRepository.h"
 #include "services/ApplicationService.h"
 #include "services/GmailService.h"
 #include <deque>
@@ -32,6 +34,7 @@ Json::Value message(const string &id) {
                    {"threadId", "thread"},
                    {"internalDate", "120000"},
                    {"snippet", "Synthetic preview"}});
+  r["labelIds"].append("INBOX");
   r["payload"]["headers"].append(
       object({{"name", "Subject"}, {"value", "Synthetic subject"}}));
   return r;
@@ -116,6 +119,7 @@ TEST_F(GmailTest, PaginatedImportRetryAndIncrementalReplay) {
   for (auto id : {"one", "three", "three", "gone"}) {
     Json::Value item;
     item["message"]["id"] = id;
+    item["message"]["labelIds"].append("INBOX");
     history["history"][0]["messagesAdded"].append(item);
   }
   history["historyId"] = "110";
@@ -147,6 +151,94 @@ TEST_F(GmailTest, PaginatedImportRetryAndIncrementalReplay) {
   service.disconnect();
   EXPECT_EQ(GmailRepository{}.status()["messages"], 0);
   EXPECT_TRUE(GmailRepository{}.connectionInfo().isNull());
+}
+TEST_F(GmailTest, SyncProgressCommitsWithEachPage) {
+  connect();
+  JobRepository jobs;
+  jobs.enqueue("sync");
+  auto first = jobs.claim(120);
+  token();
+  profile();
+  call("labelIds=INBOX", page("one", "second"));
+  call("messages/one?", message("one"));
+  EXPECT_TRUE(service.sync(first)["more"].asBool());
+  jobs.finish(first, "queued", "Continuing sync", 0, true);
+  auto second = jobs.claim(120);
+  EXPECT_EQ(jobs.latest()[0]["processed"], 1);
+  EXPECT_EQ(jobs.latest()[0]["imported"], 1);
+  // A stale worker must not advance the cursor or either counter.
+  token();
+  call("pageToken=second", page("two"));
+  call("messages/two?", message("two"));
+  EXPECT_THROW(service.sync(first), ApiError);
+  EXPECT_EQ(GmailRepository{}.connectionInfo()["page_token"], "second");
+  EXPECT_EQ(jobs.latest()[0]["processed"], 1);
+  token();
+  call("pageToken=second", page("two"));
+  call("messages/two?", message("two"));
+  EXPECT_TRUE(service.sync(second)["more"].asBool());
+  jobs.finish(second, "queued", "Continuing sync", 0, true);
+  auto last = jobs.claim(120);
+  Json::Value history;
+  history["historyId"] = "101";
+  history["history"][0]["messagesAdded"][0]["message"] = message("one");
+  token();
+  call("startHistoryId=100", history);
+  EXPECT_FALSE(service.sync(last)["more"].asBool());
+  jobs.finish(last, "succeeded", "Complete", 0, false);
+  auto result = jobs.latest()[0];
+  EXPECT_EQ(result["processed"], 3);
+  EXPECT_EQ(result["imported"], 2);
+  EXPECT_TRUE(result["elapsedSeconds"].isInt());
+}
+TEST_F(GmailTest, InboxOnlyRescanAndLabelChanges) {
+  connect();
+  GmailRepository repo;
+  const string mailbox = "fixture@example.invalid";
+  for (auto id : {"archived", "kept"})
+    repo.insert(mailbox, id, "thread", "120000", "sender", "subject", "preview");
+  token();
+  profile();
+  call("labelIds=INBOX&includeSpamTrash=false", page("kept", "next"));
+  EXPECT_TRUE(service.sync()["more"].asBool());
+  EXPECT_EQ(repo.status()["messages"], 1);
+  EXPECT_EQ(repo.status()["recent"][0]["id"], "kept");
+  EXPECT_TRUE(ClassificationRepository{}.next(mailbox, "archived").isNull());
+  EXPECT_FALSE(ClassificationRepository{}.next(mailbox, "kept").isNull());
+  token();
+  call("pageToken=next", page("moved"));
+  auto moved = message("moved");
+  moved["labelIds"].append("TRASH");
+  call("messages/moved?format=metadata", moved);
+  EXPECT_TRUE(service.sync()["more"].asBool());
+  EXPECT_FALSE(repo.known(mailbox, "archived", false));
+  EXPECT_FALSE(repo.known(mailbox, "moved", false));
+
+  Json::Value history;
+  history["historyId"] = "101";
+  auto &event = history["history"][0];
+  for (auto label : {"SPAM", "TRASH", "SENT"}) {
+    Json::Value add;
+    add["message"]["id"] = label;
+    add["message"]["labelIds"].append(label);
+    event["messagesAdded"].append(add);
+  }
+  event["messagesAdded"][3]["message"]["id"] = "unknown";
+  event["labelsRemoved"][0]["message"]["id"] = "kept";
+  event["labelsRemoved"][0]["labelIds"].append("INBOX");
+  event["labelsAdded"][0]["message"]["id"] = "restored";
+  event["labelsAdded"][0]["labelIds"].append("INBOX");
+  token();
+  call("labelsRemoved", history);
+  call("messages/kept?format=minimal", object({{"id", "kept"}}));
+  call("messages/restored?format=minimal", message("restored"));
+  call("messages/restored?format=metadata", message("restored"));
+  auto spam = object({{"id", "unknown"}});
+  spam["labelIds"].append("SPAM");
+  call("messages/unknown?format=minimal", spam);
+  EXPECT_FALSE(service.sync()["more"].asBool());
+  EXPECT_EQ(repo.status()["messages"], 1);
+  EXPECT_EQ(repo.status()["recent"][0]["id"], "restored");
 }
 TEST_F(GmailTest, RevokedAuthorizationRequiresReconnect) {
   connect();

@@ -5,7 +5,9 @@ checksum=$(sha256sum 001_applications.sql)
 gmail_checksum=$(sha256sum 002_gmail.sql)
 classification_checksum=$(sha256sum 003_classification.sql)
 jobs_checksum=$(sha256sum 004_jobs.sql)
-psql -X -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
+inbox_checksum=$(sha256sum 005_inbox_sync.sql)
+progress_checksum=$(sha256sum 006_sync_progress.sql)
+psql -X -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
 SELECT pg_advisory_lock(723645982);
 \i bootstrap.sql
 BEGIN;
@@ -62,6 +64,34 @@ SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 4) AS applie
 \else
     \i 004_jobs.sql
     INSERT INTO public.schema_migrations(version, checksum) VALUES (4, :'jobs_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 5) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 5 AND checksum = :'inbox_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 005 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 005_inbox_sync.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (5, :'inbox_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 6) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 6 AND checksum = :'progress_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 006 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 006_sync_progress.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (6, :'progress_checksum');
 \endif
 COMMIT;
 SQL

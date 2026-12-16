@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
+# Isolate the test processes from any configured operator or provider credentials.
+unset APP_PUBLIC_ORIGIN GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET GMAIL_TOKEN_KEY GMAIL_REDIRECT_URI
+unset LLM_API_KEY LLM_ENDPOINT LLM_MODEL LLM_PROTOCOL PGSERVICE PGSERVICEFILE PGHOSTADDR
+export APP_BIND_ADDRESS=127.0.0.1
 export TEST_API_BINARY="${1:-build/dev/reject_api}"
 gmail_binary="${2:-build/dev/gmail_integration}"
 scratch=$(mktemp -d)
@@ -12,6 +16,20 @@ sh db/migrations/run.sh &
 first=$!
 sh db/migrations/run.sh
 wait "$first"
+# Exercise an upgrade with a pending whole-mailbox page, then undo the fixture.
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+INSERT INTO gmail_connection(mailbox,history_id,snapshot_id,page_token)
+    VALUES ('fixture@example.invalid','123','','old-page');
+INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+    VALUES ('fixture@example.invalid','old','thread',now(),'sender','subject','preview');
+\i db/migrations/005_inbox_sync.sql
+DO $$ BEGIN
+    ASSERT EXISTS (SELECT FROM gmail_connection WHERE history_id='' AND snapshot_id='' AND page_token='');
+    ASSERT EXISTS (SELECT FROM gmail_messages WHERE message_id='old' AND NOT seen_in_scan);
+END $$;
+ROLLBACK;
+SQL
 export APP_DB_PASSWORD="$(openssl rand -hex 24)"
 psql -X -v ON_ERROR_STOP=1 -f db/migrations/runtime.sql
 # Provisioning must fail closed if a pre-existing runtime role is privileged.
@@ -21,11 +39,18 @@ if psql -X -v ON_ERROR_STOP=1 -f db/migrations/runtime.sql; then
     exit 1
 fi
 psql -X -v ON_ERROR_STOP=1 -c "ALTER ROLE reject_runtime NOCREATEDB"
+psql -X -v ON_ERROR_STOP=1 -c "GRANT pg_read_all_data TO reject_runtime"
+if psql -X -v ON_ERROR_STOP=1 -f db/migrations/runtime.sql; then
+    echo "Unexpectedly accepted a runtime role with inherited privileges" >&2
+    exit 1
+fi
+psql -X -v ON_ERROR_STOP=1 -c "REVOKE pg_read_all_data FROM reject_runtime"
 PGUSER=reject_runtime psql -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $$
 DECLARE company bigint; app bigint;
 BEGIN
-    ASSERT (SELECT count(*) = 4 FROM schema_migrations);
+    ASSERT current_setting('idle_in_transaction_session_timeout')::interval = interval '120 seconds';
+    ASSERT (SELECT count(*) = 6 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');

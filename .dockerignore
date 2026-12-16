@@ -1,12 +1,16 @@
-.git
-.agents
-.aws
-.codex
-build
-frontend/node_modules
-frontend/dist
-uploads
-.env
-.env.*
-*.dump
+# Only the files used by the multi-stage build belong in its context.
+**
+!CMakeLists.txt
+!CMakePresets.json
+!backend/src/**
+!db/migrations/*.sql
+!frontend/package*.json
+!frontend/tsconfig.json
+!frontend/vite.config.ts
+!frontend/index.html
+!frontend/src/**
+!frontend/public/**
+**/.env
+**/.env.*
+**/*.dump
 **/client_secret_*.json

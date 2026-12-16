@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { useEffect, useState } from 'react';
 import { api, message, type ApplicationAnalytics, type Milestones } from './api';
 
@@ -9,7 +10,7 @@ const series = {
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
 const monthLabel = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
 
-export function Analytics({ revision }: { revision: number }) {
+export function Analytics() {
   const [data, setData] = useState<ApplicationAnalytics>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -22,12 +23,12 @@ export function Analytics({ revision }: { revision: number }) {
       .then(result => { if (!controller.signal.aborted) setData(result); })
       .catch(e => { if (!controller.signal.aborted) setError(message(e)); });
     return () => controller.abort();
-  }, [revision, retry]);
+  }, [retry]);
 
   const max = Math.max(1, ...(data?.months.map(row => row[metric]) ?? []));
-  return <section className="panel analytics" aria-labelledby="analytics">
-    <h2 id="analytics">Application analytics</h2>
-    {error ? <p role="alert">{error} <button onClick={() => setRetry(n => n + 1)}>Retry</button></p> :
+  return <main className="wrap">
+    <div className="hero"><h1>Application analytics</h1></div>
+    {error ? <p role="alert">{error} <Button variant="outline" onClick={() => setRetry(n => n + 1)}>Retry</Button></p> :
       !data ? <p role="status">Loading analytics…</p> : <>
         <dl className="metric-grid">
           <div><dt>Submitted applications</dt><dd>{data.totals.submitted}</dd>
@@ -37,7 +38,7 @@ export function Analytics({ revision }: { revision: number }) {
           <div><dt>Interview rate</dt><dd>{data.interviewRate === null ? '—' : percent.format(data.interviewRate)}</dd>
             <dd className="metric-note">{data.totals.interviewed} of {data.totals.submitted} reached interview.</dd></div>
         </dl>
-        <figure>
+        <figure className="panel analytics">
           <div className="chart-head"><figcaption>Application history <small>Last six months · UTC</small></figcaption>
             <select aria-label="History metric" value={metric} onChange={e => setMetric(e.target.value as keyof Milestones)}>
               {Object.entries(series).map(([key, name]) => <option value={key} key={key}>{name}</option>)}
@@ -48,5 +49,5 @@ export function Analytics({ revision }: { revision: number }) {
               <strong>{row[metric]}</strong></li>)}</ol>
         </figure>
       </>}
-  </section>;
+  </main>;
 }

@@ -15,6 +15,7 @@ x-logging: &bounded-logs
 
 services:
   db:
+    networks: [database]
     logging: *bounded-logs
     restart: unless-stopped
     image: postgres:18.7
@@ -31,6 +32,12 @@ services:
       retries: 20
 
   migrate:
+    networks: [database]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 32
+    mem_limit: 128m
     logging: *bounded-logs
     image: postgres:18.7
     environment:
@@ -44,6 +51,8 @@ services:
     entrypoint: [/bin/sh, -ec, 'sh /migrations/run.sh && exec psql -X -v ON_ERROR_STOP=1 -f /migrations/runtime.sql']
 
   app:
+    networks: [default, database]
+    init: true
     logging: *bounded-logs
     image: ${APP_IMAGE:-follow-app:local}
     read_only: true
@@ -86,6 +95,11 @@ services:
       interval: 5s
       timeout: 4s
       retries: 10
+
+networks:
+  default: {}
+  database:
+    internal: true
 
 volumes:
   postgres_data:

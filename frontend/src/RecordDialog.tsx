@@ -1,3 +1,7 @@
+import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError, applications, date, label, message, statuses, type Application, type Fields, type HistoryEntry, type Status } from './api';
 
@@ -74,19 +78,19 @@ export function RecordDialog({ id, close, changed }: Props) {
   }
   const title = !id ? 'New application' : mode === 'delete' ? 'Delete application?' : mode === 'edit' ? 'Edit application' : record?.jobTitle ?? 'Application details';
   return <dialog ref={dialog} aria-labelledby="dialog-title" onCancel={e => { e.preventDefault(); if (!busy) close(); }}>
-    <header className="dialog-head"><h2 id="dialog-title">{title}</h2><button disabled={busy} onClick={close} aria-label="Close dialog">×</button></header>
+    <header className="dialog-head"><h2 id="dialog-title">{title}</h2><Button variant="ghost" size="icon" disabled={busy} onClick={close} aria-label="Close dialog">×</Button></header>
     {error && <p role="alert" className="error">{error}</p>}
     {latest && <section className="conflict"><h3>Current saved values</h3>
       <dl>{keys.map(k => <div key={k}><dt>{names[k]}</dt><dd>{latest[k] ?? '—'}</dd></div>)}</dl>
-      <button onClick={reconcile}>{mode === 'edit' ? 'Keep my edits on this version' : 'Review this version for deletion'}</button></section>}
-    {id && !record ? error ? <button onClick={() => { setError(''); setReload(n => n + 1); }}>Retry</button> : <p role="status">Loading application…</p>
+      <Button variant="outline" onClick={reconcile}>{mode === 'edit' ? 'Keep my edits on this version' : 'Review this version for deletion'}</Button></section>}
+    {id && !record ? error ? <Button variant="outline" onClick={() => { setError(''); setReload(n => n + 1); }}>Retry</Button> : <p role="status">Loading application…</p>
     : mode === 'view' && record ? <>
-      <p className="company">{record.companyName}</p><span className={'badge ' + record.status}>{label(record.status)}</span>
+      <p className="company">{record.companyName}</p><Badge className={'badge ' + record.status}>{label(record.status)}</Badge>
       <dl><div><dt>Location</dt><dd>{record.location || '—'}</dd></div><div><dt>Created</dt><dd>{date(record.createdAt)}</dd></div></dl>
       {record.jobUrl && /^https?:\/\//i.test(record.jobUrl) && <a href={record.jobUrl} target="_blank" rel="noreferrer">Open job posting ↗</a>}
       {record.description && <section><h3>Description</h3><p className="plain">{record.description}</p></section>}
       <section><h3>Status history</h3><ol className="history">{history.map(h => <li key={h.id}><span>{h.fromStatus && label(h.fromStatus) + ' → '}{label(h.toStatus)}</span><time>{new Date(h.changedAt).toLocaleString()}</time></li>)}</ol></section>
-      <footer><button className="danger-text" onClick={() => changeMode('delete')}>Delete</button><button className="primary" onClick={() => changeMode('edit')}>Edit application</button></footer>
+      <footer><Button variant="outline" className="danger-text" onClick={() => changeMode('delete')}>Delete</Button><Button onClick={() => changeMode('edit')}>Edit application</Button></footer>
     </> : <form onSubmit={submit}><fieldset disabled={busy}>
       {mode === 'delete' && record ? <p>This will permanently delete <strong>{record.jobTitle}</strong> at {record.companyName} and its status history.</p> :
         <div className="fields">{keys.map(k => {
@@ -95,12 +99,12 @@ export function RecordDialog({ id, close, changed }: Props) {
               setDraft({ ...draft, [k]: e.target.value || (k === 'jobTitle' || k === 'companyName' ? '' : null) }) };
           return <label key={k}>{names[k]}{(k === 'companyName' || k === 'jobTitle') && ' *'}
             {k === 'status' ? <select {...common}>{statuses.map((s: Status) => <option key={s} value={s}>{label(s)}</option>)}</select> :
-             k === 'description' ? <textarea {...common} rows={4} maxLength={50000}/> :
-             <input {...common} type={k === 'jobUrl' ? 'url' : 'text'} maxLength={k === 'jobUrl' ? 2048 : 255} required={k === 'companyName' || k === 'jobTitle'}/>}
+             k === 'description' ? <Textarea {...common} rows={4} maxLength={50000}/> :
+             <Input {...common} type={k === 'jobUrl' ? 'url' : 'text'} maxLength={k === 'jobUrl' ? 2048 : 255} required={k === 'companyName' || k === 'jobTitle'}/>}
             {fieldErrors[k] && <small className="error">{fieldErrors[k]}</small>}</label>;
         })}</div>}
-      <footer><button type="button" onClick={() => record ? changeMode('view') : close()}>Cancel</button>
-      <button className={mode === 'delete' ? 'danger' : 'primary'} disabled={!!latest}>{busy ? 'Saving…' : mode === 'delete' ? 'Confirm delete' : id ? 'Save changes' : 'Create application'}</button></footer>
+      <footer><Button variant="outline" type="button" onClick={() => record ? changeMode('view') : close()}>Cancel</Button>
+      <Button type="submit" variant={mode === 'delete' ? 'destructive' : 'default'} disabled={!!latest}>{busy ? 'Saving…' : mode === 'delete' ? 'Confirm delete' : id ? 'Save changes' : 'Create application'}</Button></footer>
     </fieldset></form>}
   </dialog>;
 }
