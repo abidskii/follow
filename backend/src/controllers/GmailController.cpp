@@ -2,6 +2,7 @@
 #include "repositories/ClassificationRepository.h"
 #include "repositories/GmailRepository.h"
 #include "repositories/JobRepository.h"
+#include "services/AiSettings.h"
 #include "services/ApplicationService.h"
 #include "services/ClassificationService.h"
 #include "services/GmailService.h"
@@ -19,15 +20,46 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
   if (req->method() == Post &&
       (req->getHeader("content-type") != "application/json" ||
        !req->getJsonObject() || !req->getJsonObject()->isObject() ||
-       (action != "review" && !req->getJsonObject()->empty())))
+       (action != "ai-save" && action != "ai-test" && action != "review" &&
+        action != "classification-control" && !req->getJsonObject()->empty())))
     throw ApiError(400, "Expected an empty JSON object");
   if (action != "callback" && !req->query().empty())
     throw ApiError(400, "Unexpected query parameter");
+  if (action == "ai-settings")
+    return HttpResponse::newHttpJsonResponse(aiSettings());
+  if (action == "ai-test") {
+    testAiSettings(*req->getJsonObject());
+    return HttpResponse::newHttpJsonResponse(Json::Value(Json::objectValue));
+  }
+  if (action == "ai-save" || action == "ai-reset")
+    return HttpResponse::newHttpJsonResponse(
+        changeAiSettings(*req->getJsonObject(), action == "ai-reset"));
   if (action == "jobs")
     return HttpResponse::newHttpJsonResponse(JobRepository{}.latest());
-  if (action == "queue-sync" || action == "queue-classify") {
+  if (action == "classification-control") {
+    auto body = req->getJsonObject();
+    if (body->size() != 2 || !(*body)["id"].isString() ||
+        !(*body)["action"].isString())
+      throw ApiError(400, "Expected batch ID and action");
+    auto id = (*body)["id"].asString();
+    auto operation = (*body)["action"].asString();
+    long long n{};
+    auto [end, ec] = std::from_chars(id.data(), id.data() + id.size(), n);
+    if (ec != std::errc{} || end != id.data() + id.size() || n < 1 ||
+        (operation != "pause" && operation != "resume" &&
+         operation != "cancel"))
+      throw ApiError(400, "Invalid batch control");
+    return HttpResponse::newHttpJsonResponse(
+        JobRepository{}.control(id, operation));
+  }
+  if (action == "queue-sync" || action == "queue-classify" ||
+      action == "queue-classify-all") {
+    // Validate provider settings locally before creating persistent work.
+    if (action != "queue-sync")
+      (void)HttpLlmClient{};
     auto result =
-        JobRepository{}.enqueue(action == "queue-sync" ? "sync" : "classify");
+        JobRepository{}.enqueue(action == "queue-sync" ? "sync" : "classify",
+                                action == "queue-classify-all");
     auto response = HttpResponse::newHttpJsonResponse(result);
     response->setStatusCode(k202Accepted);
     return response;
@@ -111,8 +143,10 @@ void registerGmailRoutes() {
   using namespace drogon;
   static trantor::ConcurrentTaskQueue workers(2, "gmail");
   for (std::string action :
-       {"queue-sync", "queue-classify", "jobs", "classify", "reviews", "review",
-        "status", "callback", "connect", "sync", "disconnect"}) {
+       {"ai-settings", "ai-test", "ai-save", "ai-reset", "queue-sync",
+        "queue-classify", "queue-classify-all", "classification-control",
+        "jobs", "classify", "reviews", "review", "status", "callback",
+        "connect", "sync", "disconnect"}) {
     app().registerHandler(
         base + action,
         [](const HttpRequestPtr &req,
@@ -137,8 +171,8 @@ void registerGmailRoutes() {
             reply(resp);
           });
         },
-        {action == "jobs" || action == "reviews" || action == "status" ||
-                 action == "callback"
+        {action == "ai-settings" || action == "jobs" || action == "reviews" ||
+                 action == "status" || action == "callback"
              ? Get
              : Post});
   }

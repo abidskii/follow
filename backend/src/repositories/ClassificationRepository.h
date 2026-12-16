@@ -10,6 +10,7 @@ public:
   void save(const Json::Value &mail, const Classification &c,
             const std::string &model, const std::string &decision,
             const std::string &id);
+  void advanceBatch(const Json::Value &job, const std::string &category);
   Json::Value reviews();
   bool resolve(const std::string &mailbox, const std::string &message,
                const std::string &id);

@@ -96,14 +96,21 @@ static void validate(Json::Value &fields, bool creating) {
 }
 Json::Value writeApplication(const std::string &id, Json::Value fields,
                              bool remove) {
+  ApplicationRepository repo;
+  repo.beginWrite();
+  auto result = writeInTransaction(repo, id, std::move(fields), remove);
+  repo.commit();
+  return result;
+}
+Json::Value writeInTransaction(ApplicationRepository &repo,
+                               const std::string &id, Json::Value fields,
+                               bool remove) {
   bool creating = id.empty();
   validate(fields, creating);
   if (!creating &&
       (fields["version"].type() == Json::realValue ||
        !fields["version"].isInt() || fields["version"].asInt() < 1))
     throw ApiError(400, "Expected a positive version", "version");
-  ApplicationRepository repo;
-  repo.beginWrite();
   Json::Value result;
   if (creating) {
     if (!fields.isMember("status"))
@@ -132,7 +139,6 @@ Json::Value writeApplication(const std::string &id, Json::Value fields,
       }
     }
   }
-  repo.commit();
   return result;
 }
 } // namespace reject

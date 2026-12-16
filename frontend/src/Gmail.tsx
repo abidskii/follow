@@ -1,4 +1,5 @@
 import { Badge } from '@/components/ui/badge';
+import { AiSettings } from './AiSettings';
 import { Button } from '@/components/ui/button';
 import { JobButton, SyncProgress } from './JobButton';
 import { Classification } from "./Classification";
@@ -14,6 +15,7 @@ interface Connection {
 
 const action = { method: 'POST', body: '{}' };
 export function Gmail() {
+  const [settings, setSettings] = useState(false);
   const [connection, setConnection] = useState<Connection>();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -53,7 +55,11 @@ export function Gmail() {
         <h1>Gmail</h1>
         <p>Sync your Gmail Inbox, find job updates and review application matches.</p>
       </div>
-      {connection?.connected && <JobButton kind="sync" onComplete={() => setRevision(n => n + 1)}/>}
+      <div className="gmail-actions">
+        <Button variant="outline" onClick={() => setSettings(true)}>AI settings</Button>
+        {connection?.connected && <JobButton kind="sync" onComplete={() => setRevision(n => n + 1)}/>}
+      </div>
+      {settings && <AiSettings close={() => setSettings(false)}/>}
     </div>
     {error && <p role="alert">{error} <Button variant="outline" onClick={() => { setError(''); setRevision(n => n + 1); }}>Retry</Button></p>}
     {notice && <p role="status">{notice}</p>}

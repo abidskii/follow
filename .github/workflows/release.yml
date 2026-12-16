@@ -21,8 +21,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libjsoncpp-dev libpq-dev libsodium-dev libcurl4-openssl-dev libgtest-dev uuid-dev libssl-dev zlib1g-dev postgresql
           echo "$(pg_config --bindir)" >> "$GITHUB_PATH"
-      - run: cmake --preset dev && cmake --build --preset dev --parallel 2 && ctest --preset dev
+      - run: npm ci --prefix agent && npm run check --prefix agent
+      - run: cd agent && npx --no-install playwright install --with-deps --only-shell chromium
+      - run: node --test agent/tests/policy.test.ts
       - run: npm ci --prefix frontend && npm run build --prefix frontend
+      - run: cmake --preset dev && cmake --build --preset dev --parallel 2 && ctest --preset dev
+        env:
+          FOLLOW_BROWSER_TESTS: "1"
+      - run: node --test agent/tests/classification-ui.test.ts
   image:
     needs: test
     runs-on: ubuntu-24.04

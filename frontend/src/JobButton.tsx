@@ -6,7 +6,13 @@ type Kind = 'sync' | 'classify';
 interface Job {
   id: string;
   kind: Kind;
-  state: 'queued' | 'running' | 'succeeded' | 'failed';
+  state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+  total?: number | null;
+  related?: number;
+  unrelated?: number;
+  uncertain?: number;
+  skipped?: number;
+  paused?: number;
   detail?: string;
   processed?: number;
   imported?: number;
@@ -42,12 +48,16 @@ export function useJobs(gmail: boolean) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [gmail, revision]);
 
-  async function enqueue(kind: Kind) {
-    const result = await api<Pick<Job, 'id' | 'state'>>('/gmail/queue-' + kind, { method: 'POST', body: '{}' });
+  async function enqueue(kind: Kind, all = false) {
+    const result = await api<Pick<Job, 'id' | 'state' | 'total'>>('/gmail/queue-' + kind + (all ? '-all' : ''), { method: 'POST', body: '{}' });
     setJobs(rows => [...rows.filter(row => row.kind !== kind), { ...result, kind }]);
     refresh(n => n + 1);
   }
-  return { sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
+  async function control(id: string, action: string) {
+    await api('/gmail/classification-control', { method: 'POST', body: JSON.stringify({ id, action }) });
+    refresh(n => n + 1);
+  }
+  return { control, sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
 }
 
 export const Jobs = createContext<ReturnType<typeof useJobs> | null>(null);
@@ -59,26 +69,60 @@ export function JobButton({ kind, onComplete }: { kind: Kind; onComplete: () => 
   const [error, setError] = useState('');
   const [completed, setCompleted] = useState('');
   useEffect(() => {
-    if (job?.state === 'succeeded' && completed !== job.id) {
+    if (job && !active(job) && completed !== job.id) {
       setCompleted(job.id);
       onComplete();
     }
   }, [job, completed, onComplete]);
 
-  async function submit() {
+  async function submit(action: string) {
     setSending(true);
     setError('');
-    try { await jobs.enqueue(kind); }
+    try {
+      if (action === 'next' || action === 'all') await jobs.enqueue(kind, action === 'all');
+      else if (job) await jobs.control(job.id, action);
+    }
     catch (e) { setError(message(e)); }
     finally { setSending(false); }
   }
   return <div className="job-action">
-    <Button variant={kind === 'sync' ? 'default' : 'outline'} disabled={sending || active(job)} onClick={submit}>
-      {kind === 'sync' ? 'Sync Gmail' : 'Classify next email'}
-    </Button>
-    {kind === 'classify' && job && <small role="status">{job.state}{job.detail && ' · ' + job.detail}</small>}
+    <div className="gmail-actions">
+      <Button variant={kind === 'sync' ? 'default' : 'outline'} disabled={sending || active(job)} onClick={() => submit('next')}>
+        {kind === 'sync' ? 'Sync Gmail' : 'Classify next email'}
+      </Button>
+      {kind === 'classify' && <Button disabled={sending || active(job)} onClick={() => submit('all')}>Classify all</Button>}
+    </div>
+    {kind === 'classify' && job && (job.total ?
+      <BatchProgress job={job} total={job.total} busy={sending} submit={submit}/> :
+      <small role="status">{job.state}{job.detail && ' · ' + job.detail}</small>)}
     {error && <p role="alert">{error}</p>}
   </div>;
+}
+
+function BatchProgress({ job, total, busy, submit }: {
+  job: Job; total: number; busy: boolean; submit: (action: string) => void;
+}) {
+  const done = job.processed ?? 0;
+  const title = job.state === 'failed' ? 'Classification failed'
+    : job.state === 'cancelled' ? 'Classification cancelled'
+    : job.state === 'succeeded' ? 'Classification complete'
+    : job.paused ? (job.state === 'running' ? 'Pausing after this email…' : 'Classification paused')
+    : job.detail ? 'Retrying classification…' : 'Classifying emails…';
+  return <section className="batch-progress" aria-label="Classification progress">
+    <div><strong role="status">{title}</strong><span>{Math.floor(done * 100 / total)}%</span></div>
+    <progress aria-label="Emails processed" max={total} value={done}/>
+    <p>{done.toLocaleString()} of {total.toLocaleString()} processed · {(total - done).toLocaleString()} remaining</p>
+    <p>{(job.related ?? 0).toLocaleString()} job-related · {(job.unrelated ?? 0).toLocaleString()} unrelated
+      {!!job.uncertain && ' · ' + job.uncertain.toLocaleString() + ' uncertain'}
+      {!!job.skipped && ' · ' + job.skipped.toLocaleString() + ' skipped'}</p>
+    {job.state === 'failed' && <p role="alert">{job.detail}. Start another batch to process remaining emails.</p>}
+    {active(job) && <div className="gmail-actions">
+      <Button variant="outline" disabled={busy} onClick={() => submit(job.paused ? 'resume' : 'pause')}>
+        {job.paused ? 'Resume' : 'Pause'}
+      </Button>
+      <Button variant="outline" disabled={busy} onClick={() => submit('cancel')}>Cancel</Button>
+    </div>}
+  </section>;
 }
 
 function Elapsed({ job }: { job: Job }) {

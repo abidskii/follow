@@ -53,7 +53,7 @@ export function Classification() {
   return <div>
     <section className="panel">
       <h2>Email classification</h2>
-      <p>Send the next unclassified email’s sender, subject and preview to your configured model.</p>
+      <p>Send the sender, subject and preview of one or all unclassified Inbox emails to your configured model. Provider charges may apply.</p>
       <JobButton kind="classify" onComplete={reload}/>
     </section>
     <section className="panel">

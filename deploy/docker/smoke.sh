@@ -36,6 +36,7 @@ test "$(docker network inspect -f '{{.Internal}}' "${project}_database")" = true
 test "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$db_id")" = 1
 curl -fsS "$base/health/live" >/dev/null
 test "$("${compose[@]}" exec -T app id -u)" = 65534
+echo '{"command":"journal","id":"1"}' | "${compose[@]}" exec -T app follow_agent | python3 -c 'import json,sys; assert json.load(sys.stdin)=={"result":[]}'
 row=$(curl -fsS -H 'Content-Type: application/json' -d '{"companyName":"Release fixture","jobTitle":"Engineer"}' "$base/api/v1/applications")
 id=$(python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])' <<< "$row")
 "${compose[@]}" stop db

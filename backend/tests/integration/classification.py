@@ -2,6 +2,7 @@
 import json
 import os
 import socket
+import secrets
 import subprocess
 import threading
 import time
@@ -16,7 +17,7 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        assert body["model"] == "fixture"
+        assert body["model"] == self.server.expected_model
         assert set(json.loads(body["messages"][1]["content"])) == {"sender", "subject", "snippet"}
         content = json.dumps(self.server.answer)
         if self.path == "/ollama":
@@ -45,7 +46,8 @@ def exercise(protocol, model):
         port = sock.getsockname()[1]
     env = dict(os.environ, APP_PORT=str(port), PGUSER="reject_runtime", LLM_API_KEY="",
                LLM_ENDPOINT=f"http://127.0.0.1:{model.server_port}/{protocol}", LLM_MODEL="fixture",
-               LLM_PROTOCOL=protocol)
+               LLM_PROTOCOL=protocol, LLM_SETTINGS_KEY=secrets.token_hex(32),
+               LLM_OLLAMA_ENDPOINT=f"http://127.0.0.1:{model.server_port}/ollama")
     server = subprocess.Popen([os.environ["TEST_API_BINARY"]], env=env)
 
     def api(route, body=None, expected=200):
@@ -67,6 +69,36 @@ def exercise(protocol, model):
                 break
             except URLError:
                 time.sleep(.05)
+        model.expected_model = "fixture"
+        model.answer = dict(kind="unrelated", confident=True, company="", title="")
+        if protocol == "chat" and os.getenv("FOLLOW_BROWSER_TESTS") == "1":
+            subprocess.run(["node", "--test", "agent/tests/settings.test.ts"], check=True, timeout=35,
+                           env=dict(os.environ, FOLLOW_SETTINGS_TEST_ORIGIN=f"http://127.0.0.1:{port}"))
+        defaults = api("gmail/ai-settings")
+        assert defaults["provider"] == "server" and not defaults["saved"]
+        draft = dict(provider="server", model="fixture", apiKey="")
+        assert api("gmail/ai-test", draft) == {}
+        assert api("gmail/ai-settings") == defaults
+        api("gmail/ai-save", dict(draft, endpoint="https://example.invalid"), 400)
+        api("gmail/ai-save", dict(draft, provider="unknown"), 400)
+        api("gmail/ai-save", dict(draft, provider="openai"), 400)
+        token = secrets.token_hex(32)
+        cloud = dict(draft, provider="openai", apiKey=token)
+        saved = api("gmail/ai-save", cloud)
+        assert saved["hasKey"] and saved == api("gmail/ai-settings")
+        assert token not in json.dumps(saved) and "apiKey" not in saved
+        encrypted = subprocess.check_output(["psql","-XAtqc","SELECT sealed_key FROM ai_settings"],text=True).strip()
+        assert len(encrypted) > len(token) and token not in encrypted
+        api("gmail/ai-save", dict(draft, provider="gemini"), 400)
+        api("gmail/ai-save", dict(cloud, apiKey="", model="new-model"))
+        assert api("gmail/ai-reset", {}) == defaults
+        model.expected_model = "local-fixture"
+        local = dict(draft, provider="ollama", model=model.expected_model)
+        api("gmail/ai-save", local)
+        assert api("gmail/classify", {})["decision"] == "ignored"
+        sql("DELETE FROM email_classifications")
+        api("gmail/ai-reset", {})
+        model.expected_model = "fixture"
         fields = {"companyName": "Model Fixture", "jobTitle": "Designer"}
         app = api("applications", fields, 201)
         model.answer = {"kind": "interview"}

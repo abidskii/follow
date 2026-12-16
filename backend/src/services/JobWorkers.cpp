@@ -49,6 +49,11 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
       more = service.sync(job)["more"].asBool();
     } else {
       HttpLlmClient client;
+      if (!job["total"].isNull()) {
+        classifyNext(client, client.model, job["mailbox"].asString(),
+                     job["message_id"].asString(), job);
+        return; // Batch progress and job state were committed with the result.
+      }
       auto result =
           classifyNext(client, client.model, job["mailbox"].asString(),
                        job["message_id"].asString());

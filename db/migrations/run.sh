@@ -7,7 +7,10 @@ classification_checksum=$(sha256sum 003_classification.sql)
 jobs_checksum=$(sha256sum 004_jobs.sql)
 inbox_checksum=$(sha256sum 005_inbox_sync.sql)
 progress_checksum=$(sha256sum 006_sync_progress.sql)
-psql -X -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
+agent_checksum=$(sha256sum 007_agent.sql)
+batch_checksum=$(sha256sum 008_classification_batch.sql)
+ai_checksum=$(sha256sum 009_ai_settings.sql)
+psql -X -v ai_checksum="${ai_checksum%% *}" -v batch_checksum="${batch_checksum%% *}" -v agent_checksum="${agent_checksum%% *}" -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
 SELECT pg_advisory_lock(723645982);
 \i bootstrap.sql
 BEGIN;
@@ -92,6 +95,48 @@ SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 6) AS applie
 \else
     \i 006_sync_progress.sql
     INSERT INTO public.schema_migrations(version, checksum) VALUES (6, :'progress_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 7) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 7 AND checksum = :'agent_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 007 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 007_agent.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (7, :'agent_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 8) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 8 AND checksum = :'batch_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 008 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 008_classification_batch.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (8, :'batch_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 9) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 9 AND checksum = :'ai_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 009 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 009_ai_settings.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (9, :'ai_checksum');
 \endif
 COMMIT;
 SQL

@@ -23,6 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend /src/build/release/reject_api /usr/local/bin/reject_api
+COPY --from=backend /src/build/release/follow_agent /usr/local/bin/follow_agent
 COPY --from=frontend /src/dist ./public
 RUN install -d -o 65534 -g 65534 /app/uploads
 USER 65534:65534

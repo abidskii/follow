@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 # Isolate the test processes from any configured operator or provider credentials.
 unset APP_PUBLIC_ORIGIN GMAIL_CLIENT_ID GMAIL_CLIENT_SECRET GMAIL_TOKEN_KEY GMAIL_REDIRECT_URI
-unset LLM_API_KEY LLM_ENDPOINT LLM_MODEL LLM_PROTOCOL PGSERVICE PGSERVICEFILE PGHOSTADDR
+unset LLM_SETTINGS_KEY LLM_OLLAMA_ENDPOINT LLM_API_KEY LLM_ENDPOINT LLM_MODEL LLM_PROTOCOL PGSERVICE PGSERVICEFILE PGHOSTADDR
 export APP_BIND_ADDRESS=127.0.0.1
 export TEST_API_BINARY="${1:-build/dev/reject_api}"
 gmail_binary="${2:-build/dev/gmail_integration}"
@@ -50,7 +50,7 @@ DO $$
 DECLARE company bigint; app bigint;
 BEGIN
     ASSERT current_setting('idle_in_transaction_session_timeout')::interval = interval '120 seconds';
-    ASSERT (SELECT count(*) = 6 FROM schema_migrations);
+    ASSERT (SELECT count(*) = 9 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');
@@ -78,6 +78,11 @@ python3 backend/tests/integration/classification.py
 python3 backend/tests/integration/jobs.py
 PGUSER=reject_runtime "$gmail_binary"
 python3 backend/tests/integration/release.py
+export FOLLOW_AGENT_BIN="${3:-build/dev/follow_agent}"
+PGUSER=reject_runtime python3 backend/tests/integration/agent.py
+if [[ ${FOLLOW_BROWSER_TESTS:-0} == 1 ]]; then
+    PGUSER=reject_runtime node --test agent/tests/tracker.test.ts
+fi
 pg_dump --format=custom --file="$scratch/restore.dump" "$PGDATABASE"
 createdb release_restore
 pg_restore --exit-on-error --single-transaction --dbname=release_restore "$scratch/restore.dump"
@@ -85,6 +90,7 @@ PGDATABASE=release_restore sh db/migrations/run.sh
 PGDATABASE=release_restore PGUSER=reject_runtime psql -X -v ON_ERROR_STOP=1 <<'SQL'
 DO $$ BEGIN
     ASSERT EXISTS (SELECT FROM applications WHERE job_title='private-title-marker');
+    ASSERT EXISTS (SELECT FROM agent_journal WHERE state='submitted' AND resolution='operator');
     ASSERT NOT EXISTS (
       SELECT FROM applications a LEFT JOIN LATERAL
         (SELECT to_status FROM application_status_history WHERE application_id=a.id

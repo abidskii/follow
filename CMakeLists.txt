@@ -63,6 +63,8 @@ add_library(reject_gmail
     backend/src/repositories/JobRepository.cpp
     backend/src/services/ClassificationService.cpp
     backend/src/services/LlmClient.cpp
+    backend/src/services/AiSettings.cpp
+    backend/src/repositories/AiSettingsRepository.cpp
     backend/src/repositories/ClassificationRepository.cpp
     backend/src/services/GmailService.cpp
     backend/src/services/GoogleHttp.cpp
@@ -70,24 +72,33 @@ add_library(reject_gmail
     backend/src/repositories/PgRepository.cpp)
 target_link_libraries(reject_gmail PUBLIC reject_health PostgreSQL::PostgreSQL PkgConfig::SODIUM PkgConfig::CURLCLIENT)
 
+add_library(tracker_applications
+    backend/src/services/ApplicationService.cpp
+    backend/src/repositories/ApplicationRepository.cpp)
+target_link_libraries(tracker_applications PUBLIC reject_gmail)
+
+add_executable(follow_agent backend/src/agent/main.cpp
+    backend/src/agent/TrackerCommands.cpp
+    backend/src/repositories/AgentRepository.cpp)
+target_link_libraries(follow_agent PRIVATE tracker_applications)
+set_target_properties(follow_agent PROPERTIES CXX_EXTENSIONS OFF)
+
 add_executable(reject_api backend/src/app/main.cpp
     backend/src/app/HttpBoundary.cpp
     backend/src/controllers/GmailController.cpp
-    backend/src/controllers/ApplicationController.cpp
-    backend/src/services/ApplicationService.cpp
-    backend/src/repositories/ApplicationRepository.cpp)
-target_link_libraries(reject_api PRIVATE reject_gmail)
+    backend/src/controllers/ApplicationController.cpp)
+target_link_libraries(reject_api PRIVATE tracker_applications)
 set_target_properties(reject_api PROPERTIES CXX_EXTENSIONS OFF)
 
 if(BUILD_TESTING)
     find_package(GTest REQUIRED)
-    add_executable(reject_tests backend/tests/unit/HealthControllerTest.cpp)
+    add_executable(reject_tests backend/tests/unit/HealthControllerTest.cpp backend/tests/unit/EngineTest.cpp)
     target_link_libraries(reject_tests PRIVATE reject_health GTest::gtest_main)
     add_executable(gmail_integration backend/tests/integration/GmailTest.cpp)
     target_link_libraries(gmail_integration PRIVATE reject_gmail GTest::gtest_main)
     add_test(NAME PostgreSQLIntegration COMMAND bash
         ${CMAKE_CURRENT_SOURCE_DIR}/backend/tests/integration/database.sh
-        $<TARGET_FILE:reject_api> $<TARGET_FILE:gmail_integration>)
+        $<TARGET_FILE:reject_api> $<TARGET_FILE:gmail_integration> $<TARGET_FILE:follow_agent>)
     include(GoogleTest)
     gtest_discover_tests(reject_tests)
 endif()

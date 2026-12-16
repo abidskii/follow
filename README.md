@@ -1,6 +1,8 @@
 # Follow
 
 Follow is a private job application tracker for one operator. The React dashboard and C++ API share one origin. PostgreSQL stores applications, status history, imported Gmail previews, classifications and background jobs.
+See the [AI harness guide](agent/README.md) for optional job discovery, cover letter drafts and individually approved submissions.
+
 
 ## Start on a local machine
 
@@ -14,7 +16,7 @@ For a new installation, create a private `.env`. This command refuses to replace
 docker compose up --build --wait
 ```
 
-Open [the dashboard](http://127.0.0.1:8080). Create an application, open its title to edit it or inspect its status history, and use [Analytics](http://127.0.0.1:8080/#analytics) for submission and response statistics. Open [Gmail](http://127.0.0.1:8080/#gmail) to connect a mailbox, sync Inbox messages and review matches. Gmail and model credentials are optional. Stop with `docker compose down`. Keep the database volume and passwords for the next start.
+Open [the dashboard](http://127.0.0.1:8080). Create an application, open its title to edit it or inspect its status history, and use [Analytics](http://127.0.0.1:8080/#analytics) for submission and response statistics. Open [Gmail](http://127.0.0.1:8080/#gmail) to connect a mailbox, sync Inbox messages and review matches. Open **Gmail → AI settings** to choose a provider, enter a model ID and test a synthetic email. Gmail and model credentials are optional. Stop with `docker compose down`. Keep the database volume and passwords for the next start.
 
 ## Configuration and data
 
@@ -24,7 +26,9 @@ Open [the dashboard](http://127.0.0.1:8080). Create an application, open its tit
 | `APP_DB_PASSWORD` | Password for the limited runtime login. The migration service provisions this login and its grants. |
 | `APP_HOST_PORT`, `APP_PUBLIC_ORIGIN` | Loopback port (default 8080) and optional exact external HTTPS origin. |
 | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, `GMAIL_TOKEN_KEY` | Read-only OAuth client, callback and stable 32-byte hex encryption key. Back up the key separately from the database. |
-| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classification transmits the selected message’s sender, subject and preview to that endpoint. |
+| `LLM_SETTINGS_KEY` | Optional dedicated key for encrypting saved cloud credentials. Generate with `openssl rand -hex 32`. Falls back to a separate derived key from `GMAIL_TOKEN_KEY`. Back up the chosen secret separately from the database. |
+| `LLM_OLLAMA_ENDPOINT` | Ollama chat URL reachable by the backend. Compose defaults to `http://host.docker.internal:11434/api/chat`. Native builds default to `http://127.0.0.1:11434/api/chat`. |
+| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classify next email sends one sender, subject and preview. Classify all sends these fields for every pending Inbox import, including unrelated mail. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
 | `JOB_WORKERS`, `JOB_TIMEOUT_SECONDS` | Pool size and attempt deadline. Defaults are two workers and 120 seconds. |
 | `APP_IMAGE` | Image reference for deploying a published build. Defaults to `follow-app:local`. |
 

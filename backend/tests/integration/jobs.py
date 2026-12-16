@@ -7,6 +7,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -60,9 +61,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
                LLM_ENDPOINT=f"http://127.0.0.1:{model.server_port}/chat", LLM_API_KEY="",
                LLM_PROTOCOL="chat", JOB_WORKERS="4", JOB_TIMEOUT_SECONDS="2")
 
-    def api(path, post=False):
+    def api(path, post=False, body=None):
         req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v1/gmail/{path}",
-                                     data=b"{}" if post else None, headers={"Content-Type": "application/json"})
+                                     data=json.dumps(body or {}).encode() if post else None, headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=4) as res:
             return json.load(res)
 
@@ -115,6 +116,70 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
             wait(lambda: state() == "succeeded")
         assert model.starts[-1] - model.starts[-2] >= .90
         assert sql("SELECT count(*) FROM email_classifications") == "4"
+        # Snapshot the three pending imports. The next sync may add or remove messages.
+        sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            VALUES ('jobs@example.invalid','7','t',now(),'Fixture','Fixture','Fixture')""")
+        model.release.clear()
+        model.entered.clear()
+        batch = api("queue-classify-all", True)
+        assert batch["total"] == 3
+        assert model.entered.wait(4)
+        assert api("queue-classify-all", True)["id"] == batch["id"]
+
+        def control(action):
+            return api("classification-control", True, dict(id=batch["id"], action=action))
+
+        try:
+            submit()
+            raise AssertionError("Single classification accepted during batch")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        control("pause")
+        try:
+            api("ai-save", True, dict(provider="ollama", model="other", apiKey=""))
+            raise AssertionError("Changed provider during classification")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        model.release.set()
+        wait(lambda: api("jobs")[0]["processed"] == 1)
+        sql("""DELETE FROM gmail_messages WHERE message_id='6';
+            INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            VALUES ('jobs@example.invalid','8','t',now(),'Fixture','Fixture','Fixture')""")
+        server.terminate()
+        server.wait(timeout=5)
+        server = start()
+        assert api("jobs")[0]["paused"] == 1
+        control("resume")
+        wait(lambda: state() == "succeeded")
+        row = api("jobs")[0]
+        assert row["processed"] == row["total"] == 3
+        assert row["skipped"] == 1 and row["unrelated"] == 2
+        assert sql("SELECT count(*) FROM email_classifications WHERE message_id='8'") == "0"
+        model.release.clear()
+        model.entered.clear()
+        batch = api("queue-classify-all", True)
+        assert batch["total"] == 1
+        assert model.entered.wait(4)
+        control("cancel")
+        model.release.set()
+        assert state() == "cancelled"
+        assert api("queue-classify-all", True)["total"] == 1
+        wait(lambda: state() == "succeeded")
+        assert sql("SELECT count(*) FROM classification_batch_items") == "0"
+        try:
+            api("queue-classify-all", True)
+            raise AssertionError("Empty classification batch accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        server.terminate()
+        server.wait(timeout=5)
+        env["LLM_MODEL"] = ""
+        server = start()
+        try:
+            api("queue-classify-all", True)
+            raise AssertionError("Missing model accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 503 and "AI settings" in json.load(error)["error"]["message"]
     finally:
         model.release.set()
         server.terminate()

@@ -2,12 +2,16 @@
 #include "repositories/ClassificationRepository.h"
 #include "services/ApplicationService.h"
 namespace reject {
-Json::Value classifyNext(const LlmClient &client, const std::string &model, const std::string &mailbox, const std::string &id) {
+Json::Value classifyNext(const LlmClient &client, const std::string &model,
+                         const std::string &mailbox, const std::string &id,
+                         const Json::Value &batch) {
   ClassificationRepository repo;
   repo.beginWrite();
   if (!repo.lock())
     throw ApiError(409, "Classification already in progress");
-  auto mail = repo.next(mailbox,id);
+  auto mail = !batch.isNull() && batch["message_id"].isNull()
+                  ? Json::Value{}
+                  : repo.next(mailbox, id);
   Json::Value result;
   result["processed"] = !mail.isNull();
   if (!mail.isNull()) {
@@ -33,6 +37,13 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model, cons
     result["kind"] = c.kind;
     result["subject"] = mail["subject"];
     result["applicationId"] = id;
+  }
+  if (!batch.isNull()) {
+    const auto &kind = result["kind"];
+    repo.advanceBatch(batch, mail.isNull()         ? "skipped"
+                             : kind == "unrelated" ? "unrelated"
+                             : kind == "uncertain" ? "uncertain"
+                                                   : "related");
   }
   repo.commit();
   return result;

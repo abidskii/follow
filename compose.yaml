@@ -51,6 +51,7 @@ services:
     entrypoint: [/bin/sh, -ec, 'sh /migrations/run.sh && exec psql -X -v ON_ERROR_STOP=1 -f /migrations/runtime.sql']
 
   app:
+    extra_hosts: ["host.docker.internal:host-gateway"]
     networks: [default, database]
     init: true
     logging: *bounded-logs
@@ -77,6 +78,8 @@ services:
       JOB_WORKERS: ${JOB_WORKERS:-2}
       JOB_TIMEOUT_SECONDS: ${JOB_TIMEOUT_SECONDS:-120}
       LLM_PROTOCOL: ${LLM_PROTOCOL:-chat}
+      LLM_SETTINGS_KEY: ${LLM_SETTINGS_KEY:-}
+      LLM_OLLAMA_ENDPOINT: ${LLM_OLLAMA_ENDPOINT:-http://host.docker.internal:11434/api/chat}
       LLM_ENDPOINT: ${LLM_ENDPOINT:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}

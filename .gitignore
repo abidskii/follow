@@ -6,3 +6,6 @@
 .env.*
 *.dump
 client_secret_*.json
+
+/agent/node_modules/
+/agent/.private/
