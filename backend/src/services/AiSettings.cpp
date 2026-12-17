@@ -90,6 +90,8 @@ AiConfig config(const string &provider, const string &model,
 }
 Value describe(const Value &row) {
   Value result;
+  result["filterMode"] =
+      row.isNull() ? "balanced" : row["filter_mode"].asString();
   result["saved"] = !row.isNull();
   result["serverAvailable"] = !env("LLM_ENDPOINT").empty();
   result["provider"] =
@@ -100,8 +102,12 @@ Value describe(const Value &row) {
   return result;
 }
 AiConfig candidate(const Value &input, const Value &row) {
-  if (input.size() != 3 || !input["provider"].isString() ||
-      !input["model"].isString() || !input["apiKey"].isString())
+  if (input.isMember("filterMode") && input["filterMode"] != "balanced" &&
+      input["filterMode"] != "strict" && input["filterMode"] != "off")
+    throw ApiError(400, "Invalid email filter mode");
+  if (input.size() != (input.isMember("filterMode") ? 4u : 3u) ||
+      !input["provider"].isString() || !input["model"].isString() ||
+      !input["apiKey"].isString())
     throw ApiError(400, "Expected provider, model and API key fields");
   auto provider = input["provider"].asString(),
        model = input["model"].asString(), secret = input["apiKey"].asString();
@@ -143,12 +149,14 @@ Value changeAiSettings(const Value &input, bool reset) {
   if (reset)
     repo.reset();
   else {
-    auto settings = candidate(input, repo.current());
+    auto row = repo.current();
+    auto settings = candidate(input, row);
     HttpLlmClient validated(std::move(settings));
     auto provider = input["provider"].asString();
     repo.save(provider, validated.model,
               cloud.contains(provider) ? seal(provider, validated.key)
-                                       : string{});
+                                       : string{},
+              input.get("filterMode", describe(row)["filterMode"]).asString());
   }
   auto result = describe(repo.current());
   repo.commit();

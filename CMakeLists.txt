@@ -62,6 +62,7 @@ add_library(reject_gmail
     backend/src/services/JobWorkers.cpp
     backend/src/repositories/JobRepository.cpp
     backend/src/services/ClassificationService.cpp
+    backend/src/services/EmailFilter.cpp
     backend/src/services/LlmClient.cpp
     backend/src/services/AiSettings.cpp
     backend/src/repositories/AiSettingsRepository.cpp

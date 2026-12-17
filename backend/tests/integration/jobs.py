@@ -171,6 +171,46 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
             raise AssertionError("Empty classification batch accepted")
         except urllib.error.HTTPError as error:
             assert error.code == 409
+        # Filtering must happen before the HTTP call, including single classification.
+        calls = len(model.starts)
+        assert api("ai-settings")["filterMode"] == "balanced"
+        sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+          SELECT 'jobs@example.invalid',i::text,'t',now(),
+          CASE WHEN i=13 THEN 'jobs@greenhouse.io' ELSE 'Fixture' END,
+          CASE WHEN i=12 THEN 'Votre colis' ELSE 'Password reset' END,
+          CASE WHEN i=14 THEN 'Votre candidature' ELSE 'Fixture' END
+          FROM generate_series(10,14) i""")
+        assert api("classify", True)["kind"] == "filtered"
+        submit()
+        wait(lambda: state() == "succeeded")
+        assert len(model.starts) == calls
+        assert api("queue-classify-all", True)["total"] == 3
+        wait(lambda: state() == "succeeded")
+        assert api("jobs")[0]["filtered"] == 1 and len(model.starts) == calls+2
+        assert sql("SELECT count(*) FROM email_classifications WHERE message_id IN ('13','14')") == "2"
+        skipped = api("filtered?page=1")
+        assert [m["id"] for m in skipped["items"]] == ["10","11","12"] and not skipped["more"]
+        assert not api("classify", True)["processed"]
+        recovery = dict(mailbox="jobs@example.invalid", message="12")
+        api("queue-filtered", True, recovery)
+        wait(lambda: state() == "succeeded")
+        assert len(model.starts) == calls+3 and len(api("filtered?page=1")["items"]) == 2
+        try:
+            api("queue-filtered", True, recovery)
+            raise AssertionError("Duplicate override accepted")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        settings = dict(provider="server", model="fixture", apiKey="", filterMode="strict")
+        assert api("ai-save", True, settings)["filterMode"] == "strict"
+        sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            VALUES ('jobs@example.invalid','15','t',now(),'Fixture','Hello','Checking in'),
+                   ('jobs@example.invalid','16','t',now(),'Fixture','Your receipt','Example')""")
+        assert api("classify", True)["decision"] == "No hiring signals"
+        assert len(model.starts) == calls+3
+        api("ai-save", True, dict(settings,filterMode="off"))
+        assert api("classify", True)["kind"] == "unrelated"
+        assert len(model.starts) == calls+4
+        api("ai-reset", True)
         server.terminate()
         server.wait(timeout=5)
         env["LLM_MODEL"] = ""

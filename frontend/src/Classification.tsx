@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { FilteredEmails } from './FilteredEmails';
 import { JobButton } from './JobButton';
 import { useEffect, useState } from 'react';
 import { api, applications, message, type Page } from './api';
@@ -53,9 +54,10 @@ export function Classification() {
   return <div>
     <section className="panel">
       <h2>Email classification</h2>
-      <p>Send the sender, subject and preview of one or all unclassified Inbox emails to your configured model. Provider charges may apply.</p>
+      <p>Your AI settings control which Inbox emails pass the local filter. The model receives their sender, subject and preview. Provider charges may apply.</p>
       <JobButton kind="classify" onComplete={reload}/>
     </section>
+    <FilteredEmails revision={revision}/>
     <section className="panel">
       <h2>Needs review</h2>
       {error ? <p role="alert">{error} <Button variant="outline" onClick={reload}>Retry</Button></p>

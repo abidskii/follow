@@ -28,7 +28,7 @@ Open [the dashboard](http://127.0.0.1:8080). Create an application, open its tit
 | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, `GMAIL_TOKEN_KEY` | Read-only OAuth client, callback and stable 32-byte hex encryption key. Back up the key separately from the database. |
 | `LLM_SETTINGS_KEY` | Optional dedicated key for encrypting saved cloud credentials. Generate with `openssl rand -hex 32`. Falls back to a separate derived key from `GMAIL_TOKEN_KEY`. Back up the chosen secret separately from the database. |
 | `LLM_OLLAMA_ENDPOINT` | Ollama chat URL reachable by the backend. Compose defaults to `http://host.docker.internal:11434/api/chat`. Native builds default to `http://127.0.0.1:11434/api/chat`. |
-| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classify next email sends one sender, subject and preview. Classify all sends these fields for every pending Inbox import, including unrelated mail. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
+| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classification sends the sender, subject and preview of messages that pass the local pre-filter. Choose Balanced (default), Strict or Off in AI settings. Review skipped messages under Gmail → Skipped emails. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
 | `JOB_WORKERS`, `JOB_TIMEOUT_SECONDS` | Pool size and attempt deadline. Defaults are two workers and 120 seconds. |
 | `APP_IMAGE` | Image reference for deploying a published build. Defaults to `follow-app:local`. |
 

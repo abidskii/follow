@@ -31,4 +31,5 @@ GRANT SELECT, INSERT, UPDATE ON background_jobs TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE (state, authorized_at, resolved_at, resolution) ON agent_journal TO reject_runtime;
 GRANT SELECT, INSERT, DELETE ON classification_batch_items TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ai_settings TO reject_runtime;
+GRANT SELECT, INSERT, DELETE ON filtered_emails TO reject_runtime;
 COMMIT;

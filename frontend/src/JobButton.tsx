@@ -12,6 +12,7 @@ interface Job {
   unrelated?: number;
   uncertain?: number;
   skipped?: number;
+  filtered?: number;
   paused?: number;
   detail?: string;
   processed?: number;
@@ -48,8 +49,9 @@ export function useJobs(gmail: boolean) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [gmail, revision]);
 
-  async function enqueue(kind: Kind, all = false) {
-    const result = await api<Pick<Job, 'id' | 'state' | 'total'>>('/gmail/queue-' + kind + (all ? '-all' : ''), { method: 'POST', body: '{}' });
+  async function enqueue(kind: Kind, all = false, recovery?: { mailbox: string; message: string }) {
+    const route = recovery ? "filtered" : kind + (all ? "-all" : "");
+    const result = await api<Pick<Job, 'id' | 'state' | 'total'>>('/gmail/queue-' + route, { method: 'POST', body: JSON.stringify(recovery ?? {}) });
     setJobs(rows => [...rows.filter(row => row.kind !== kind), { ...result, kind }]);
     refresh(n => n + 1);
   }
@@ -103,6 +105,9 @@ function BatchProgress({ job, total, busy, submit }: {
   job: Job; total: number; busy: boolean; submit: (action: string) => void;
 }) {
   const done = job.processed ?? 0;
+  const filtered = job.filtered ?? 0;
+  const skipped = job.skipped ?? 0;
+  const sent = done - skipped;
   const title = job.state === 'failed' ? 'Classification failed'
     : job.state === 'cancelled' ? 'Classification cancelled'
     : job.state === 'succeeded' ? 'Classification complete'
@@ -112,9 +117,11 @@ function BatchProgress({ job, total, busy, submit }: {
     <div><strong role="status">{title}</strong><span>{Math.floor(done * 100 / total)}%</span></div>
     <progress aria-label="Emails processed" max={total} value={done}/>
     <p>{done.toLocaleString()} of {total.toLocaleString()} processed · {(total - done).toLocaleString()} remaining</p>
+    <p>{filtered.toLocaleString()} filtered locally · {sent.toLocaleString()} classified by AI
+      {filtered > 0 && ' · ' + Math.round(100 * filtered / (filtered + sent)) + '% filtered'}</p>
     <p>{(job.related ?? 0).toLocaleString()} job-related · {(job.unrelated ?? 0).toLocaleString()} unrelated
       {!!job.uncertain && ' · ' + job.uncertain.toLocaleString() + ' uncertain'}
-      {!!job.skipped && ' · ' + job.skipped.toLocaleString() + ' skipped'}</p>
+      {skipped > filtered && ' · ' + (skipped - filtered).toLocaleString() + ' unavailable'}</p>
     {job.state === 'failed' && <p role="alert">{job.detail}. Start another batch to process remaining emails.</p>}
     {active(job) && <div className="gmail-actions">
       <Button variant="outline" disabled={busy} onClick={() => submit(job.paused ? 'resume' : 'pause')}>

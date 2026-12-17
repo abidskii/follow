@@ -12,6 +12,7 @@ const providers = {
 };
 type Provider = keyof typeof providers;
 type Settings = {
+  filterMode: string;
   provider: Provider;
   model: string;
   saved: boolean;
@@ -23,6 +24,7 @@ export function AiSettings({ close }: { close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [saved, setSaved] = useState<Settings>();
   const [provider, setProvider] = useState<Provider>('ollama');
+  const [filterMode, setFilterMode] = useState('balanced');
   const [model, setModel] = useState('');
   const [apiKey, setKey] = useState('');
   const [busy, setBusy] = useState('');
@@ -35,6 +37,7 @@ export function AiSettings({ close }: { close: () => void }) {
   function populate(data: Settings) {
     setSaved(data);
     setProvider(data.provider);
+    setFilterMode(data.filterMode);
     setModel(data.model);
     setKey('');
   }
@@ -60,7 +63,7 @@ export function AiSettings({ close }: { close: () => void }) {
     clearFeedback();
     setBusy(action);
     try {
-      const body = action === 'reset' ? {} : { provider, model: model.trim(), apiKey: apiKey.trim() };
+      const body = action === 'reset' ? {} : { provider, filterMode, model: model.trim(), apiKey: apiKey.trim() };
       const result = await api<Settings>('/gmail/ai-' + action, { method: 'POST', body: JSON.stringify(body) });
       if (action === 'test') {
         setNotice('Connection successful. The model returned a valid classification.');
@@ -104,6 +107,16 @@ export function AiSettings({ close }: { close: () => void }) {
             placeholder={keepKey ? 'Leave blank to keep the saved key' : 'Enter your provider key'}
             value={apiKey} onChange={e => { clearFeedback(); setKey(e.target.value); }}/>
         </label>}
+        <label>Email pre-filter
+          <select value={filterMode} onChange={e => { clearFeedback(); setFilterMode(e.target.value); }}>
+            <option value="off">Off</option>
+            <option value="balanced">Balanced (recommended)</option>
+            <option value="strict">Strict</option>
+          </select>
+        </label>
+        <p>{filterMode === 'off' ? 'Send every pending message to the model.'
+          : filterMode === 'strict' ? 'Only send messages with hiring signals. This can miss job updates.'
+          : 'Skip clear signs of unrelated mail. Send uncertain messages to the model.'} Previously skipped mail stays in Skipped emails.</p>
         <div className="ai-info">
           {needsKey ? <p>{providers[provider]} will receive email previews or draft inputs when you use those features. Usage charges may apply. Saved keys are encrypted.</p>
             : provider === 'ollama' ? <p>Start Ollama and install the model on a host reachable from Follow.</p>

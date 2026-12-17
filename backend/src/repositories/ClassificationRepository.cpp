@@ -6,15 +6,35 @@ bool ClassificationRepository::lock() {
          "t";
 }
 Json::Value ClassificationRepository::next(const std::string &mailbox,
-                                           const std::string &id) {
-  auto rows = query(
-      "SELECT m.mailbox,m.message_id,m.sender,m.subject,m.snippet FROM "
-      "gmail_messages m LEFT JOIN email_classifications c "
-      "USING(mailbox,message_id) WHERE m.seen_in_scan AND c.message_id IS NULL "
-      "AND ($1='' OR (m.mailbox=$1 AND m.message_id=$2)) ORDER BY "
-      "received_at DESC,m.message_id LIMIT 1 FOR KEY SHARE OF m",
-      {mailbox, id});
+                                           const std::string &id,
+                                           bool recover) {
+  auto rows =
+      query(R"(SELECT m.mailbox,m.message_id,m.sender,m.subject,m.snippet,
+    COALESCE((SELECT filter_mode FROM ai_settings),'balanced') AS mode
+    FROM gmail_messages m LEFT JOIN email_classifications c USING(mailbox,message_id)
+    LEFT JOIN filtered_emails f USING(mailbox,message_id)
+    WHERE m.seen_in_scan AND c.message_id IS NULL AND (f.message_id IS NOT NULL)=$3::boolean
+    AND ($1='' OR (m.mailbox=$1 AND m.message_id=$2))
+    ORDER BY received_at DESC,m.message_id LIMIT 1 FOR KEY SHARE OF m)",
+            {mailbox, id, recover ? "true" : "false"});
   return rows.empty() ? Json::Value{} : rows[0];
+}
+void ClassificationRepository::filter(const Json::Value &mail,
+                                      const std::string &reason) {
+  query("INSERT INTO filtered_emails(mailbox,message_id,reason) VALUES "
+        "($1,$2,$3)",
+        {mail["mailbox"].asString(), mail["message_id"].asString(), reason});
+}
+void ClassificationRepository::recovered(const Json::Value &mail) {
+  query("DELETE FROM filtered_emails WHERE mailbox=$1 AND message_id=$2",
+        {mail["mailbox"].asString(), mail["message_id"].asString()});
+}
+Json::Value ClassificationRepository::filtered(int page) {
+  return query(
+      R"(SELECT m.mailbox,m.message_id AS id,m.subject,m.sender,m.snippet,f.reason
+    FROM filtered_emails f JOIN gmail_messages m USING(mailbox,message_id)
+    WHERE m.seen_in_scan ORDER BY m.received_at DESC,m.message_id LIMIT 11 OFFSET $1)",
+      {std::to_string((page - 1) * 10)});
 }
 Json::Value ClassificationRepository::matches(const Classification &c,
                                               const std::string &evidence) {
@@ -44,7 +64,8 @@ void ClassificationRepository::advanceBatch(const Json::Value &job,
   auto rows =
       query(R"(UPDATE background_jobs SET processed=processed+1,
       related=related+($3='related')::int, unrelated=unrelated+($3='unrelated')::int,
-      uncertain=uncertain+($3='uncertain')::int, skipped=skipped+($3='skipped')::int,
+      uncertain=uncertain+($3='uncertain')::int, skipped=skipped+($3 IN ('skipped','filtered'))::int,
+      filtered=filtered+($3='filtered')::int,
       state=CASE WHEN processed+1=total THEN 'succeeded' ELSE 'queued' END,
       attempts=0,lease_until=NULL,available_at=clock_timestamp(),detail=''
     WHERE id=$1 AND generation=$2 AND state='running' AND total IS NOT NULL

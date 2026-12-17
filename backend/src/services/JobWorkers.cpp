@@ -56,7 +56,8 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
       }
       auto result =
           classifyNext(client, client.model, job["mailbox"].asString(),
-                       job["message_id"].asString());
+                       job["message_id"].asString(), {},
+                       job["recover_filtered"].asInt() != 0);
       if (result["processed"].asBool())
         summary =
             result["kind"].asString() + " · " + result["decision"].asString();

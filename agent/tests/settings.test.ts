@@ -20,6 +20,9 @@ test('configure, test and reset AI settings without using mail or a cloud servic
     await page.setViewportSize({ width, height: 720 });
     await page.goto(origin + '/#gmail');
     await button('AI settings').click();
+    const filter = page.getByRole('combobox', { name: 'Email pre-filter' });
+    assert.equal(await filter.inputValue(), 'balanced');
+    await filter.selectOption('strict');
     await provider.selectOption('ollama');
     await model.fill('fixture');
     await button('Test connection').click();
@@ -29,6 +32,7 @@ test('configure, test and reset AI settings without using mail or a cloud servic
     await page.reload();
     await button('AI settings').click();
     assert.equal(await provider.inputValue(), 'ollama');
+    assert.equal(await filter.inputValue(), 'strict');
     assert.equal(await model.inputValue(), 'fixture');
     await provider.selectOption('openai');
     await model.fill('synthetic');

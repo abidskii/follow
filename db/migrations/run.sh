@@ -10,7 +10,8 @@ progress_checksum=$(sha256sum 006_sync_progress.sql)
 agent_checksum=$(sha256sum 007_agent.sql)
 batch_checksum=$(sha256sum 008_classification_batch.sql)
 ai_checksum=$(sha256sum 009_ai_settings.sql)
-psql -X -v ai_checksum="${ai_checksum%% *}" -v batch_checksum="${batch_checksum%% *}" -v agent_checksum="${agent_checksum%% *}" -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
+filter_checksum=$(sha256sum 010_email_filter.sql)
+psql -X -v filter_checksum="${filter_checksum%% *}" -v ai_checksum="${ai_checksum%% *}" -v batch_checksum="${batch_checksum%% *}" -v agent_checksum="${agent_checksum%% *}" -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
 SELECT pg_advisory_lock(723645982);
 \i bootstrap.sql
 BEGIN;
@@ -137,6 +138,20 @@ SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 9) AS applie
 \else
     \i 009_ai_settings.sql
     INSERT INTO public.schema_migrations(version, checksum) VALUES (9, :'ai_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 10) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 10 AND checksum = :'filter_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 010 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 010_email_filter.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (10, :'filter_checksum');
 \endif
 COMMIT;
 SQL

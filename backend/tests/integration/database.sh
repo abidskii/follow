@@ -50,7 +50,7 @@ DO $$
 DECLARE company bigint; app bigint;
 BEGIN
     ASSERT current_setting('idle_in_transaction_session_timeout')::interval = interval '120 seconds';
-    ASSERT (SELECT count(*) = 9 FROM schema_migrations);
+    ASSERT (SELECT count(*) = 10 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');

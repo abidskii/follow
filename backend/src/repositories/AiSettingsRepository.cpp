@@ -1,7 +1,8 @@
 #include "repositories/AiSettingsRepository.h"
 namespace reject {
 Json::Value AiSettingsRepository::current() {
-  auto rows = query("SELECT provider,model,sealed_key FROM ai_settings");
+  auto rows =
+      query("SELECT provider,model,sealed_key,filter_mode FROM ai_settings");
   return rows.empty() ? Json::Value{} : rows[0];
 }
 bool AiSettingsRepository::lockForChange() {
@@ -13,11 +14,14 @@ bool AiSettingsRepository::lockForChange() {
 }
 void AiSettingsRepository::save(const std::string &provider,
                                 const std::string &model,
-                                const std::string &sealed) {
-  query("INSERT INTO ai_settings(provider,model,sealed_key) VALUES ($1,$2,$3) "
+                                const std::string &sealed,
+                                const std::string &mode) {
+  query("INSERT INTO ai_settings(provider,model,sealed_key,filter_mode) VALUES "
+        "($1,$2,$3,$4) "
         "ON CONFLICT (singleton) DO UPDATE SET provider=excluded.provider,"
-        "model=excluded.model,sealed_key=excluded.sealed_key",
-        {provider, model, sealed});
+        "model=excluded.model,sealed_key=excluded.sealed_key,filter_mode="
+        "excluded.filter_mode",
+        {provider, model, sealed, mode});
 }
 void AiSettingsRepository::reset() { query("DELETE FROM ai_settings"); }
 } // namespace reject
