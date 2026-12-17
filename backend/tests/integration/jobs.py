@@ -24,6 +24,12 @@ class Provider(BaseHTTPRequestHandler):
         data = dict(kind="unrelated", confident=True, company="", title="")
         content = json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]})
         try:
+            if self.server.limited:
+                self.send_response(429)
+                if self.server.limited > 0:
+                    self.send_header("Retry-After", str(self.server.limited))
+                self.end_headers()
+                return
             self.send_response(200)
             self.end_headers()
             self.wfile.write(content.encode())
@@ -47,6 +53,7 @@ def wait(check, seconds=16):
 with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
     model.lock = threading.Lock()
     model.starts = []
+    model.limited = 0
     model.entered = threading.Event()
     model.release = threading.Event()
     threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -96,7 +103,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         model.release.set()
         server = start()
         wait(lambda: state() == "succeeded")
-        assert sql("SELECT count(*) FROM email_classifications") == "1"
+        assert sql("SELECT count(*) FROM filtered_emails") == "1"
         assert api("jobs")[0]["attempts"] == 2
         model.release.clear()
         submit()
@@ -115,7 +122,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
             submit()
             wait(lambda: state() == "succeeded")
         assert model.starts[-1] - model.starts[-2] >= .90
-        assert sql("SELECT count(*) FROM email_classifications") == "4"
+        assert sql("SELECT count(*) FROM filtered_emails") == "4"
         # Snapshot the three pending imports. The next sync may add or remove messages.
         sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
             VALUES ('jobs@example.invalid','7','t',now(),'Fixture','Fixture','Fixture')""")
@@ -154,7 +161,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         row = api("jobs")[0]
         assert row["processed"] == row["total"] == 3
         assert row["skipped"] == 1 and row["unrelated"] == 2
-        assert sql("SELECT count(*) FROM email_classifications WHERE message_id='8'") == "0"
+        assert sql("SELECT count(*) FROM filtered_emails WHERE message_id='8'") == "0"
         model.release.clear()
         model.entered.clear()
         batch = api("queue-classify-all", True)
@@ -187,30 +194,56 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         assert api("queue-classify-all", True)["total"] == 3
         wait(lambda: state() == "succeeded")
         assert api("jobs")[0]["filtered"] == 1 and len(model.starts) == calls+2
-        assert sql("SELECT count(*) FROM email_classifications WHERE message_id IN ('13','14')") == "2"
-        skipped = api("filtered?page=1")
-        assert [m["id"] for m in skipped["items"]] == ["10","11","12"] and not skipped["more"]
+        assert sql("SELECT count(*) FROM filtered_emails WHERE message_id IN ('13','14')") == "2"
+        assert api("classified?page=1")["items"] == []
+        assert api("reviews") == []
+        assert sql("SELECT count(*) FROM email_classifications") == "0"
+        assert sql("SELECT count(*) FROM gmail_messages WHERE sender<>'' OR subject<>'' OR snippet<>'' OR thread_id<>''") == "0"
         assert not api("classify", True)["processed"]
-        recovery = dict(mailbox="jobs@example.invalid", message="12")
-        api("queue-filtered", True, recovery)
-        wait(lambda: state() == "succeeded")
-        assert len(model.starts) == calls+3 and len(api("filtered?page=1")["items"]) == 2
-        try:
-            api("queue-filtered", True, recovery)
-            raise AssertionError("Duplicate override accepted")
-        except urllib.error.HTTPError as error:
-            assert error.code == 409
         settings = dict(provider="server", model="fixture", apiKey="", filterMode="strict")
         assert api("ai-save", True, settings)["filterMode"] == "strict"
         sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
             VALUES ('jobs@example.invalid','15','t',now(),'Fixture','Hello','Checking in'),
                    ('jobs@example.invalid','16','t',now(),'Fixture','Your receipt','Example')""")
         assert api("classify", True)["decision"] == "No hiring signals"
-        assert len(model.starts) == calls+3
+        assert len(model.starts) == calls+2
         api("ai-save", True, dict(settings,filterMode="off"))
         assert api("classify", True)["kind"] == "unrelated"
-        assert len(model.starts) == calls+4
+        assert len(model.starts) == calls+3
         api("ai-reset", True)
+        sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            VALUES ('jobs@example.invalid','17','t',now(),'Fixture','Hello','Fixture')""")
+        model.limited = 120
+        before = len(model.starts)
+        batch = api("queue-classify-all", True)
+        wait(lambda: api("jobs")[0]["paused"] == 1)
+        row = api("jobs")[0]
+        assert row["processed"] == 0 and row["attempts"] == 0
+        assert 110 <= row["retryAfter"] <= 120 and row["detail"] == "AI provider rate limit reached"
+        try:
+            control("resume")
+            raise AssertionError("Accepted early resume")
+        except urllib.error.HTTPError as error:
+            assert error.code == 409
+        server.terminate()
+        server.wait(timeout=5)
+        server = start()
+        assert api("jobs")[0]["paused"] and len(model.starts) == before + 1
+        assert sql("SELECT count(*) FROM classification_batch_items") == "1"
+        sql("UPDATE background_jobs SET available_at=now() WHERE paused")
+        assert api("jobs")[0]["retryAfter"] == 0
+        model.limited = 0
+        control("resume")
+        wait(lambda: state() == "succeeded")
+        assert api("jobs")[0]["processed"] == 1 and len(model.starts) == before + 2
+        sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            VALUES ('jobs@example.invalid','18','t',now(),'Fixture','Hello','Fixture')""")
+        model.limited = -1
+        batch = dict(id=submit())
+        wait(lambda: api("jobs")[0]["paused"] == 1)
+        assert 55 <= api("jobs")[0]["retryAfter"] <= 60
+        control("cancel")
+        assert state() == "cancelled"
         server.terminate()
         server.wait(timeout=5)
         env["LLM_MODEL"] = ""

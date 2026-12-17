@@ -20,21 +20,31 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
   if (req->method() == Post &&
       (req->getHeader("content-type") != "application/json" ||
        !req->getJsonObject() || !req->getJsonObject()->isObject() ||
-       (action != "queue-filtered" && action != "ai-save" &&
-        action != "ai-test" && action != "review" &&
+       (action != "ai-save" && action != "ai-test" && action != "review" &&
         action != "classification-control" && !req->getJsonObject()->empty())))
     throw ApiError(400, "Expected an empty JSON object");
-  if (action == "filtered") {
-    auto query = req->query();
-    if (!query.starts_with("page="))
+  if (action == "email") {
+    auto id = req->getParameter("id");
+    if (req->getParameters().size() != 1 || id.empty() || id.size() > 128 ||
+        id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW"
+                             "XYZ0123456789_-") != std::string::npos)
+      throw ApiError(400, "Invalid message ID");
+    return HttpResponse::newHttpJsonResponse(readClassifiedEmail(id));
+  }
+  if (action == "classified") {
+    const auto &params = req->getParameters();
+    const bool jobsOnly = req->getParameter("scope") == "jobs";
+    auto query = req->getParameter("page");
+    if (params.size() != (jobsOnly ? 2u : 1u) || query.empty())
       throw ApiError(400, "Expected page number");
     int page{};
     auto [end, ec] =
-        std::from_chars(query.data() + 5, query.data() + query.size(), page);
+        std::from_chars(query.data(), query.data() + query.size(), page);
     if (ec != std::errc{} || end != query.data() + query.size() || page < 1 ||
         page > 1000000)
       throw ApiError(400, "Invalid page");
-    auto items = ClassificationRepository{}.filtered(page);
+    ClassificationRepository repo;
+    auto items = repo.classified(page);
     Json::Value result;
     result["more"] = items.size() > 10;
     if (items.size() > 10)
@@ -70,22 +80,6 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
       throw ApiError(400, "Invalid batch control");
     return HttpResponse::newHttpJsonResponse(
         JobRepository{}.control(id, operation));
-  }
-  if (action == "queue-filtered") {
-    const auto &body = *req->getJsonObject();
-    if (body.size() != 2)
-      throw ApiError(400, "Expected mailbox and message");
-    for (auto field : {"mailbox", "message"})
-      if (!body[field].isString() || body[field].asString().empty() ||
-          body[field].asString().size() > 512 ||
-          body[field].asString().find('\0') != std::string::npos)
-        throw ApiError(400, "Invalid filtered email");
-    (void)HttpLlmClient{};
-    auto response = HttpResponse::newHttpJsonResponse(
-        JobRepository{}.enqueue("classify", false, body["mailbox"].asString(),
-                                body["message"].asString()));
-    response->setStatusCode(k202Accepted);
-    return response;
   }
   if (action == "queue-sync" || action == "queue-classify" ||
       action == "queue-classify-all") {
@@ -164,8 +158,10 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
 HttpResponsePtr failure(int status, const char *message) {
   Json::Value result;
   result["error"]["code"] = status == 400   ? "invalid_input"
+                            : status == 404 ? "not_found"
                             : status == 409 ? "gmail_conflict"
                             : status == 403 ? "permission_denied"
+                            : status == 429 ? "rate_limited"
                             : status == 502 ? "provider_error"
                                             : "gmail_unavailable";
   result["error"]["message"] = message;
@@ -178,8 +174,8 @@ void registerGmailRoutes() {
   using namespace drogon;
   static trantor::ConcurrentTaskQueue workers(2, "gmail");
   for (std::string action :
-       {"filtered", "queue-filtered", "ai-settings", "ai-test", "ai-save",
-        "ai-reset", "queue-sync", "queue-classify", "queue-classify-all",
+       {"email", "classified", "ai-settings", "ai-test", "ai-save", "ai-reset",
+        "queue-sync", "queue-classify", "queue-classify-all",
         "classification-control", "jobs", "classify", "reviews", "review",
         "status", "callback", "connect", "sync", "disconnect"}) {
     app().registerHandler(
@@ -206,7 +202,8 @@ void registerGmailRoutes() {
             reply(resp);
           });
         },
-        {action == "filtered" || action == "ai-settings" || action == "jobs" ||
+        {action == "email" || action == "classified" ||
+                 action == "ai-settings" || action == "jobs" ||
                  action == "reviews" || action == "status" ||
                  action == "callback"
              ? Get

@@ -85,10 +85,14 @@ Json::Value HttpLlmClient::generate(const std::string &instruction,
   curl_easy_setopt(h.get(), CURLOPT_WRITEFUNCTION, append);
   curl_easy_setopt(h.get(), CURLOPT_WRITEDATA, &response);
   long status{};
-  prepareJobRequest(h.get(), false);
+  auto provider = endpoint.starts_with("https://api.groq.com/")
+                      ? Provider::Groq : Provider::Model;
+  prepareJobRequest(h.get(), provider);
   if (curl_easy_perform(h.get()) != CURLE_OK ||
-      curl_easy_getinfo(h.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK ||
-      status != 200)
+      curl_easy_getinfo(h.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
+    throw ApiError(502, "Classification provider request failed");
+  checkRateLimit(h.get(), status, provider);
+  if (status != 200)
     throw ApiError(502, "Classification provider request failed");
   try {
     auto envelope = parse(response);
@@ -114,7 +118,9 @@ Classification HttpLlmClient::classify(const Json::Value &email) const {
         "or "
         "empty strings), and confident (boolean). Use uncertain when the "
         "preview "
-        "is insufficient. Job ads and newsletters are unrelated. An "
+        "is insufficient. Job ads, alerts, newsletters and generic outreach "
+        "are unrelated. Only classify updates about a specific application "
+        "or active hiring process as job-related. An "
         "application "
         "confirmation is application.",
         email);

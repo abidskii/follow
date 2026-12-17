@@ -1,6 +1,6 @@
 # Follow
 
-Follow is a private job application tracker for one operator. The React dashboard and C++ API share one origin. PostgreSQL stores applications, status history, imported Gmail previews, classifications and background jobs.
+Follow is a private job application tracker for one operator. The React dashboard and C++ API share one origin. PostgreSQL stores applications, status history, job-related Gmail previews, classifications and background jobs.
 See the [AI harness guide](agent/README.md) for optional job discovery, cover letter drafts and individually approved submissions.
 
 
@@ -28,9 +28,13 @@ Open [the dashboard](http://127.0.0.1:8080). Create an application, open its tit
 | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, `GMAIL_TOKEN_KEY` | Read-only OAuth client, callback and stable 32-byte hex encryption key. Back up the key separately from the database. |
 | `LLM_SETTINGS_KEY` | Optional dedicated key for encrypting saved cloud credentials. Generate with `openssl rand -hex 32`. Falls back to a separate derived key from `GMAIL_TOKEN_KEY`. Back up the chosen secret separately from the database. |
 | `LLM_OLLAMA_ENDPOINT` | Ollama chat URL reachable by the backend. Compose defaults to `http://host.docker.internal:11434/api/chat`. Native builds default to `http://127.0.0.1:11434/api/chat`. |
-| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classification sends the sender, subject and preview of messages that pass the local pre-filter. Choose Balanced (default), Strict or Off in AI settings. Review skipped messages under Gmail → Skipped emails. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
+| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classification sends the sender, subject and preview of messages that pass the local pre-filter. Choose Balanced (default), Strict or Off in AI settings. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
 | `JOB_WORKERS`, `JOB_TIMEOUT_SECONDS` | Pool size and attempt deadline. Defaults are two workers and 120 seconds. |
 | `APP_IMAGE` | Image reference for deploying a published build. Defaults to `follow-app:local`. |
+
+Gmail sync indexes Inbox message IDs and dates. Classification fetches each pending preview from Gmail into memory. Your AI provider can receive unrelated previews that pass the local filter. Follow keeps the sender, subject, preview and thread ID only for job-related or manually linked messages. Skipped, unrelated and uncertain messages retain a reference and an exclusion marker to avoid repeat processing.
+
+**Upgrade notice** Migration 012 permanently clears previously saved pending and excluded previews from the tracker. Gmail originals and existing backups are unchanged. Pending messages require a connected mailbox for classification.
 
 The database contains private application text and email previews. Token encryption covers Gmail refresh tokens. Protect the host, volume, backups and secret configuration accordingly. Do not share rendered Compose configuration or database dumps. Gmail disconnect revokes authorization and removes the mailbox’s local imports. Job classification can link mail to an existing application or queue it for manual review. [Feature setup and API behavior](ROADMAP.md)
 
@@ -108,6 +112,7 @@ Set `POSTGRES_DB=follow_restored` in the recovery environment before running `do
 - `/health/live` checks the process. `/health/ready` requires a database connection and matching migration versions and checksums. A database outage should produce 503 for readiness while liveness continues to return 200.
 - Use `docker compose logs --tail=100 app migrate` locally. Request logs contain generated request IDs, route patterns, status and elapsed microseconds. Compose rotates local logs at 10 MiB and retains three files per service. An API response’s `X-Request-ID` identifies its log entry. Configure proxy logging to omit query strings and authorization headers, especially on the OAuth callback.
 - For HTTP 403, check the public origin, proxy Host forwarding and browser origin. For repeated readiness failures, inspect the migration result, database connectivity and runtime login. Existing volumes keep the database owner password from initial provisioning.
+- Groq requests from the app are spaced 6.1 seconds apart to stay within 10 requests per minute. Other usage of the same account, token limits and daily quotas can still trigger a limit. If classification pauses, check the alert in Follow. Open **Gmail → Email classification** and choose **Resume** once the wait ends and quota is available. The current email stays pending.
 - For worker deadlines or retry failures, inspect the dashboard job state and provider configuration. During shutdown workers stop claiming jobs and interrupted work can resume on restart.
 
 ## Testing and delivery

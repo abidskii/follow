@@ -3,6 +3,7 @@
 #include "services/ApplicationService.h"
 #include "services/ClassificationService.h"
 #include "services/GmailService.h"
+#include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -11,6 +12,15 @@ namespace reject {
 namespace {
 using namespace std::chrono_literals;
 using Clock = std::chrono::steady_clock;
+struct RateLimit : ApiError {
+  int seconds;
+  RateLimit(Provider provider, int delay)
+      : ApiError(429, provider == Provider::Gmail ? "Gmail rate limit reached"
+                      : provider == Provider::Groq
+                          ? "Groq rate limit reached"
+                          : "AI provider rate limit reached"),
+        seconds(delay) {}
+};
 struct Attempt {
   std::stop_token stop;
   Clock::time_point deadline;
@@ -56,12 +66,20 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
       }
       auto result =
           classifyNext(client, client.model, job["mailbox"].asString(),
-                       job["message_id"].asString(), {},
-                       job["recover_filtered"].asInt() != 0);
-      if (result["processed"].asBool())
+                       job["message_id"].asString());
+      if (!result["processed"].asBool() || result["kind"] == "filtered" ||
+          result["decision"] == "ignored")
+        summary = "No job email saved";
+      else
         summary =
             result["kind"].asString() + " · " + result["decision"].asString();
     }
+  } catch (const RateLimit &e) {
+    if (job["kind"] == "classify") {
+      repo.pauseForLimit(job, e.what(), e.seconds);
+      return;
+    }
+    detail = e.what();
   } catch (const ApiError &e) {
     if (!a.expired() &&
         (e.status == 400 || e.status == 403 || e.status == 503)) {
@@ -117,20 +135,35 @@ int remainingJobMillis() {
                               active->deadline - Clock::now())
                               .count()));
 }
-void prepareJobRequest(CURL *handle, bool gmail) {
-  if (!active)
+void checkRateLimit(CURL *handle, long status, Provider provider) {
+  if (status != 429)
+    return;
+  curl_off_t delay{};
+  curl_easy_getinfo(handle, CURLINFO_RETRY_AFTER, &delay);
+  throw RateLimit(provider, delay > 0 ? static_cast<int>(std::min<curl_off_t>(
+                                            delay, 2147483647))
+                                      : 60);
+}
+void prepareJobRequest(CURL *handle, Provider provider) {
+  const bool gmail = provider == Provider::Gmail;
+  if (!active && provider != Provider::Groq)
     return;
   static std::mutex mutex;
-  static Clock::time_point next[2];
+  static Clock::time_point next[3];
   Clock::time_point start;
   {
     std::lock_guard guard(mutex);
-    auto &slot = next[gmail ? 0 : 1];
+    auto &slot = next[static_cast<int>(provider)];
     start = std::max(slot, Clock::now());
-    slot = start + (gmail ? 250ms : 1000ms);
+    // Leave a small margin at the boundary of Groq's rolling minute.
+    slot = start + (gmail                        ? 250ms
+                    : provider == Provider::Groq ? 6100ms
+                                                 : 1000ms);
   }
-  while (Clock::now() < start && !active->expired())
+  while (Clock::now() < start && (!active || !active->expired()))
     std::this_thread::sleep_for(25ms);
+  if (!active)
+    return;
   if (active->expired())
     throw ApiError(504, "Job interrupted");
   auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(

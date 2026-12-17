@@ -13,5 +13,7 @@ public:
 // Applies the current background attempt's deadline, cancellation and provider
 // spacing.
 int remainingJobMillis();
-void prepareJobRequest(CURL *handle, bool gmail);
+enum class Provider { Gmail, Groq, Model };
+void prepareJobRequest(CURL *handle, Provider provider);
+void checkRateLimit(CURL *handle, long status, Provider provider);
 } // namespace reject

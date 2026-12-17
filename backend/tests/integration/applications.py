@@ -40,7 +40,7 @@ try:
             break
         except urllib.error.URLError:
             time.sleep(0.05)
-    assert request("GET", resource="gmail/status") == {"connected": False, "mailbox": None, "messages": 0, "recent": []}
+    assert request("GET", resource="gmail/status") == {"connected": False, "mailbox": None, "messages": 0}
     request("POST", body={"unexpected": True}, resource="gmail/connect", expected=400)
     consent = request("POST", body={}, resource="gmail/connect")
     target = urllib.parse.urlsplit(consent["url"])

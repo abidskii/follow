@@ -2,6 +2,7 @@
 #include "repositories/GmailRepository.h"
 #include "services/ApplicationService.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -14,6 +15,13 @@
 namespace reject {
 namespace {
 using std::string;
+// Workers can classify many messages per connection. Never persist access
+// tokens, and stop reusing them on rotation, disconnect or rejection.
+struct PreviewToken {
+  string sealedSecret, access;
+  std::chrono::steady_clock::time_point expires;
+};
+thread_local PreviewToken previewToken;
 constexpr auto scope = "https://www.googleapis.com/auth/gmail.readonly";
 constexpr auto tokenUrl = "https://oauth2.googleapis.com/token";
 const string gmail = "https://gmail.googleapis.com/gmail/v1/users/me/";
@@ -182,14 +190,15 @@ void GmailService::disconnect() const {
   }
   repo.disconnect();
 }
-Json::Value GmailService::sync(const Json::Value &job) const {
-  GmailRepository repo;
-  lock(repo);
-  auto info = repo.connectionInfo();
-  if (!job.isNull() && info["mailbox"] != job["mailbox"]) throw ApiError(409,"Mailbox changed");
+string GmailService::accessToken(GmailRepository &repo,
+                                 const Json::Value &info) const {
   if (info["refresh_secret"].isNull())
     throw ApiError(409, "Connect Gmail to synchronize");
-  auto secret = open(info["refresh_secret"].asString());
+  const auto sealed = info["refresh_secret"].asString();
+  const auto now = std::chrono::steady_clock::now();
+  if (previewToken.sealedSecret == sealed && now < previewToken.expires)
+    return previewToken.access;
+  auto secret = open(sealed);
   if (!secret.starts_with("token "))
     throw ApiError(500, "Invalid stored Gmail credential");
   auto tokens =
@@ -209,8 +218,119 @@ Json::Value GmailService::sync(const Json::Value &job) const {
   if (tokens.body.isMember("refresh_token"))
     repo.connect(mailbox,
                  seal("token " + required(tokens.body, "refresh_token")));
+  else if (tokens.body["expires_in"].isInt() &&
+           tokens.body["expires_in"].asInt() > 60)
+    previewToken = {
+        sealed, access,
+        now + std::chrono::seconds(
+                  std::min(3600, tokens.body["expires_in"].asInt()) - 60)};
+  return access;
+}
+
+namespace {
+// Keep only one inline body, preferring plain text over an HTML alternative.
+void inlineBody(const Json::Value &part, Json::Value &mail, int depth) {
+  if (depth > 16 || !part.isObject() || mail["mimeType"] == "text/plain" ||
+      !part.get("filename", "").asString().empty())
+    return;
+  const auto type = part.get("mimeType", "").asString();
+  for (const auto &header : array(part, "headers")) {
+    auto name = header.get("name", "").asString();
+    std::ranges::transform(name, name.begin(),
+                           [](unsigned char c) { return std::tolower(c); });
+    if (name == "content-disposition") {
+      auto value = header.get("value", "").asString();
+      std::ranges::transform(value, value.begin(),
+                             [](unsigned char c) { return std::tolower(c); });
+      if (value.starts_with("attachment"))
+        return;
+    }
+  }
+  if (type.starts_with("multipart/")) {
+    for (const auto &child : array(part, "parts"))
+      inlineBody(child, mail, depth + 1);
+  } else if (type == "text/plain" ||
+             (type == "text/html" && !mail.isMember("body"))) {
+    const auto &data = part["body"]["data"];
+    if (data.isString() && !data.asString().empty()) {
+      mail["body"] = data;
+      mail["mimeType"] = type;
+    }
+  }
+}
+} // namespace
+
+void GmailService::fetchBody(Json::Value &mail) const {
+  GmailRepository repo;
+  auto info = repo.connectionInfo();
+  if (info["mailbox"] != mail["mailbox"])
+    throw ApiError(404, "Classified email not found");
+  const auto id = mail["message_id"].asString();
+  auto msg = request(gmail + "messages/" + escape(id) +
+                         "?format=full&fields=id,labelIds,payload",
+                     "", accessToken(repo, info));
+  if (msg.status == 401)
+    previewToken = {};
+  if (msg.status == 404)
+    throw ApiError(404, "This message is no longer in the Inbox");
+  success(msg);
+  if (required(msg.body, "id") != id)
+    throw ApiError(502, "Unexpected Gmail message");
+  if (!inInbox(msg.body))
+    throw ApiError(404, "This message is no longer in the Inbox");
+  inlineBody(msg.body["payload"], mail, 0);
+}
+
+bool GmailService::fetchPreview(Json::Value &mail) const {
+  GmailRepository repo;
+  auto info = repo.connectionInfo();
+  if (info["mailbox"] != mail["mailbox"])
+    throw ApiError(409, "Mailbox changed");
+  auto access = accessToken(repo, info);
+  auto id = mail["message_id"].asString();
+  auto msg = request(
+      gmail + "messages/" + escape(id) +
+          "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
+          "&fields=id,labelIds,threadId,snippet,payload(headers)",
+      "", access);
+  if (msg.status == 401)
+    previewToken = {};
+  if (msg.status == 404)
+    return false;
+  success(msg);
+  if (required(msg.body, "id") != id)
+    throw ApiError(502, "Unexpected Gmail message");
+  if (!inInbox(msg.body))
+    return false;
+  string sender, subject;
+  for (const auto &header : array(msg.body["payload"], "headers")) {
+    auto name = required(header, "name");
+    std::ranges::transform(name, name.begin(),
+                           [](unsigned char c) { return std::tolower(c); });
+    if (name == "from")
+      sender = header["value"].asString();
+    if (name == "subject")
+      subject = header["value"].asString();
+  }
+  mail["sender"] = sender;
+  mail["subject"] = subject;
+  mail["snippet"] = msg.body.get("snippet", "").asString();
+  mail["thread_id"] = required(msg.body, "threadId");
+  return true;
+}
+Json::Value GmailService::sync(const Json::Value &job) const {
+  GmailRepository repo;
+  lock(repo);
+  auto info = repo.connectionInfo();
+  if (!job.isNull() && info["mailbox"] != job["mailbox"])
+    throw ApiError(409, "Mailbox changed");
+  auto access = accessToken(repo, info);
+  auto mailbox = info["mailbox"].asString();
   auto get = [&](const string &path) {
-    return request(gmail + path, "", access);
+    auto reply = request(gmail + path, "", access);
+    if (reply.status == 401)
+      previewToken = {};
+    return reply;
   };
   string history = info["history_id"].asString(),
          snapshot = info["snapshot_id"].asString(),
@@ -294,10 +414,8 @@ Json::Value GmailService::sync(const Json::Value &job) const {
       ++known;
       continue;
     }
-    auto msg = get(
-        "messages/" + escape(id) +
-        "?format=metadata&metadataHeaders=From&metadataHeaders=Subject"
-        "&fields=id,labelIds,threadId,internalDate,snippet,payload(headers)");
+    auto msg = get("messages/" + escape(id) +
+                   "?format=metadata&fields=id,labelIds,internalDate");
     if (msg.status == 404)
       continue;
     success(msg);
@@ -305,20 +423,8 @@ Json::Value GmailService::sync(const Json::Value &job) const {
       throw ApiError(502, "Unexpected Gmail message");
     if (!inInbox(msg.body))
       continue;
-    string sender, subject;
-    for (const auto &header : array(msg.body["payload"], "headers")) {
-      auto name = required(header, "name");
-      std::ranges::transform(name, name.begin(),
-                             [](unsigned char c) { return std::tolower(c); });
-      if (name == "from")
-        sender = header["value"].asString();
-      if (name == "subject")
-        subject = header["value"].asString();
-    }
     ++imported;
-    repo.insert(mailbox, id, required(msg.body, "threadId"),
-                required(msg.body, "internalDate"), sender, subject,
-                msg.body.get("snippet", "").asString());
+    repo.insert(mailbox, id, required(msg.body, "internalDate"));
   }
   auto next = list.body.get("nextPageToken", "").asString();
   if (next.empty()) {

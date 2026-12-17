@@ -11,7 +11,9 @@ agent_checksum=$(sha256sum 007_agent.sql)
 batch_checksum=$(sha256sum 008_classification_batch.sql)
 ai_checksum=$(sha256sum 009_ai_settings.sql)
 filter_checksum=$(sha256sum 010_email_filter.sql)
-psql -X -v filter_checksum="${filter_checksum%% *}" -v ai_checksum="${ai_checksum%% *}" -v batch_checksum="${batch_checksum%% *}" -v agent_checksum="${agent_checksum%% *}" -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
+groq_checksum=$(sha256sum 011_groq.sql)
+job_mail_checksum=$(sha256sum 012_job_mail.sql)
+psql -X -v job_mail_checksum="${job_mail_checksum%% *}" -v groq_checksum="${groq_checksum%% *}" -v filter_checksum="${filter_checksum%% *}" -v ai_checksum="${ai_checksum%% *}" -v batch_checksum="${batch_checksum%% *}" -v agent_checksum="${agent_checksum%% *}" -v progress_checksum="${progress_checksum%% *}" -v inbox_checksum="${inbox_checksum%% *}" -v jobs_checksum="${jobs_checksum%% *}" -v classification_checksum="${classification_checksum%% *}" -v gmail_checksum="${gmail_checksum%% *}" -v ON_ERROR_STOP=1 -v checksum="${checksum%% *}" <<'SQL'
 SELECT pg_advisory_lock(723645982);
 \i bootstrap.sql
 BEGIN;
@@ -152,6 +154,34 @@ SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 10) AS appli
 \else
     \i 010_email_filter.sql
     INSERT INTO public.schema_migrations(version, checksum) VALUES (10, :'filter_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 11) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 11 AND checksum = :'groq_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 011 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 011_groq.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (11, :'groq_checksum');
+\endif
+COMMIT;
+BEGIN;
+SELECT EXISTS (SELECT FROM public.schema_migrations WHERE version = 12) AS applied,
+       EXISTS (SELECT FROM public.schema_migrations WHERE version = 12 AND checksum = :'job_mail_checksum') AS matches
+\gset
+\if :applied
+    \if :matches
+    \else
+        DO $$ BEGIN RAISE EXCEPTION 'Migration 012 checksum mismatch'; END $$;
+    \endif
+\else
+    \i 012_job_mail.sql
+    INSERT INTO public.schema_migrations(version, checksum) VALUES (12, :'job_mail_checksum');
 \endif
 COMMIT;
 SQL

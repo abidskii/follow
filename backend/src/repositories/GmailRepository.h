@@ -17,8 +17,6 @@ public:
   void erase(const std::string &mailbox, const std::string &id);
   bool known(const std::string &mailbox, const std::string &id, bool markSeen);
   void insert(const std::string &mailbox, const std::string &id,
-              const std::string &thread, const std::string &millis,
-              const std::string &sender, const std::string &subject,
-              const std::string &snippet);
+              const std::string &millis);
 };
 } // namespace reject

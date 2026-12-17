@@ -14,6 +14,7 @@ interface Job {
   skipped?: number;
   filtered?: number;
   paused?: number;
+  retryAfter?: number | null;
   detail?: string;
   processed?: number;
   imported?: number;
@@ -27,6 +28,7 @@ export function active(job?: Job) {
 // Share one poll across both actions and keep following a sync off the Gmail page.
 export function useJobs(gmail: boolean) {
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [syncReady, setSyncReady] = useState(false);
   const [error, setError] = useState('');
   const [revision, refresh] = useState(0);
   useEffect(() => {
@@ -37,10 +39,12 @@ export function useJobs(gmail: boolean) {
         const rows = await api<Job[]>('/gmail/jobs', { signal: controller.signal });
         if (controller.signal.aborted) return;
         setJobs(rows);
+        setSyncReady(gmail);
         setError('');
-        if (!gmail && !rows.some(job => job.kind === 'sync' && active(job))) return;
+        if (!gmail && !rows.some(active)) return;
       } catch (e) {
         if (controller.signal.aborted) return;
+        setSyncReady(false);
         setError(message(e));
       }
       timer = setTimeout(poll, 1500);
@@ -49,9 +53,9 @@ export function useJobs(gmail: boolean) {
     return () => { controller.abort(); clearTimeout(timer); };
   }, [gmail, revision]);
 
-  async function enqueue(kind: Kind, all = false, recovery?: { mailbox: string; message: string }) {
-    const route = recovery ? "filtered" : kind + (all ? "-all" : "");
-    const result = await api<Pick<Job, 'id' | 'state' | 'total'>>('/gmail/queue-' + route, { method: 'POST', body: JSON.stringify(recovery ?? {}) });
+  async function enqueue(kind: Kind, all = false) {
+    const route = kind + (all ? "-all" : "");
+    const result = await api<Pick<Job, 'id' | 'state' | 'total'>>('/gmail/queue-' + route, { method: 'POST', body: '{}' });
     setJobs(rows => [...rows.filter(row => row.kind !== kind), { ...result, kind }]);
     refresh(n => n + 1);
   }
@@ -59,12 +63,26 @@ export function useJobs(gmail: boolean) {
     await api('/gmail/classification-control', { method: 'POST', body: JSON.stringify({ id, action }) });
     refresh(n => n + 1);
   }
-  return { control, sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
+  return { control, syncReady, sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
 }
 
 export const Jobs = createContext<ReturnType<typeof useJobs> | null>(null);
 
-export function JobButton({ kind, onComplete }: { kind: Kind; onComplete: () => void }) {
+export function RateLimitNotice({ job, classification }: { job?: Job; classification: boolean }) {
+  if (!job?.paused || job.retryAfter == null) return null;
+  const seconds = job.retryAfter;
+  const wait = seconds >= 3600 ? Math.ceil(seconds / 3600) + ' h'
+    : seconds >= 60 ? Math.ceil(seconds / 60) + ' min' : seconds + ' s';
+  return <div className="wrap limit-notice">
+    <strong role="alert">{job.detail}. Classification paused.</strong>
+    <span>{seconds > 0 ? 'Resume available in ' + wait + '.' : 'Resume when your quota is available.'} Your progress is saved.</span>
+    {!classification && <a href="#gmail/classification">Open classification</a>}
+  </div>;
+}
+
+export function JobButton({ kind, onComplete, disabled = false, children }: {
+  kind: Kind; onComplete: () => void; disabled?: boolean; children?: React.ReactNode;
+}) {
   const jobs = useContext(Jobs)!;
   const job = jobs[kind];
   const [sending, setSending] = useState(false);
@@ -87,16 +105,20 @@ export function JobButton({ kind, onComplete }: { kind: Kind; onComplete: () => 
     catch (e) { setError(message(e)); }
     finally { setSending(false); }
   }
+  const inactive = disabled || sending || active(job) || (kind === 'sync' && !jobs.syncReady);
   return <div className="job-action">
     <div className="gmail-actions">
-      <Button variant={kind === 'sync' ? 'default' : 'outline'} disabled={sending || active(job)} onClick={() => submit('next')}>
-        {kind === 'sync' ? 'Sync Gmail' : 'Classify next email'}
+      <Button variant={kind === 'sync' ? 'default' : 'outline'} disabled={inactive} onClick={() => submit('next')}>
+        {children ?? (kind === 'sync' ? 'Sync Gmail' : 'Classify next email')}
       </Button>
-      {kind === 'classify' && <Button disabled={sending || active(job)} onClick={() => submit('all')}>Classify all</Button>}
+      {kind === 'classify' && <Button disabled={inactive} onClick={() => submit('all')}>Classify all</Button>}
     </div>
     {kind === 'classify' && job && (job.total ?
       <BatchProgress job={job} total={job.total} busy={sending} submit={submit}/> :
-      <small role="status">{job.state}{job.detail && ' · ' + job.detail}</small>)}
+      job.paused ? <div className="gmail-actions">
+        <Button disabled={sending || !!job.retryAfter} onClick={() => submit('resume')}>Resume</Button>
+        <Button variant="outline" disabled={sending} onClick={() => submit('cancel')}>Cancel</Button>
+      </div> : <small role="status">{job.state}{job.detail && ' · ' + job.detail}</small>)}
     {error && <p role="alert">{error}</p>}
   </div>;
 }
@@ -124,7 +146,7 @@ function BatchProgress({ job, total, busy, submit }: {
       {skipped > filtered && ' · ' + (skipped - filtered).toLocaleString() + ' unavailable'}</p>
     {job.state === 'failed' && <p role="alert">{job.detail}. Start another batch to process remaining emails.</p>}
     {active(job) && <div className="gmail-actions">
-      <Button variant="outline" disabled={busy} onClick={() => submit(job.paused ? 'resume' : 'pause')}>
+      <Button variant="outline" disabled={busy || !!job.retryAfter} onClick={() => submit(job.paused ? 'resume' : 'pause')}>
         {job.paused ? 'Resume' : 'Pause'}
       </Button>
       <Button variant="outline" disabled={busy} onClick={() => submit('cancel')}>Cancel</Button>
@@ -147,18 +169,16 @@ function Elapsed({ job }: { job: Job }) {
 export function SyncProgress() {
   const { sync: job, error } = useContext(Jobs)!;
   if (error) return <p role="alert">Unable to refresh job status. Retrying…</p>;
-  if (!job) return null;
-  const syncing = active(job);
+  if (job?.state === 'failed') return <p role="alert">Sync failed. {job.detail}</p>;
+  if (!job || !active(job)) return null;
   const retry = job.state === 'queued' && job.detail && job.detail !== 'Continuing sync';
-  const title = job.state === 'failed' ? 'Sync failed' : job.state === 'succeeded' ? 'Sync complete'
-    : retry ? 'Retrying Gmail sync…' : 'Syncing Gmail…';
+  const title = retry ? 'Retrying Gmail sync…' : 'Syncing Gmail…';
   return <section className="panel sync-progress" aria-label="Gmail sync">
     <div>
       <strong role="status">{title}</strong>
-      {(syncing || job.elapsedSeconds != null) && <Elapsed key={job.id} job={job}/>}
+      <Elapsed key={job.id} job={job}/>
     </div>
-    {syncing && <div className="sync-track" role="progressbar" aria-label="Syncing Gmail"/>}
+    <div className="sync-track" role="progressbar" aria-label="Syncing Gmail"/>
     {job.elapsedSeconds != null && <p>{(job.processed ?? 0).toLocaleString()} emails processed · {(job.imported ?? 0).toLocaleString()} new</p>}
-    {job.state === 'failed' && <p role="alert">{job.detail}</p>}
   </section>;
 }

@@ -25,7 +25,7 @@ GRANT INSERT, UPDATE ON companies TO reject_runtime;
 GRANT INSERT, UPDATE, DELETE ON applications TO reject_runtime;
 GRANT INSERT ON application_status_history TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON gmail_connection TO reject_runtime;
-GRANT SELECT, INSERT, DELETE, UPDATE (seen_in_scan) ON gmail_messages TO reject_runtime;
+GRANT SELECT, INSERT, DELETE, UPDATE (seen_in_scan,thread_id,sender,subject,snippet) ON gmail_messages TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE (decision, application_id) ON email_classifications TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE ON background_jobs TO reject_runtime;
 GRANT SELECT, INSERT, UPDATE (state, authorized_at, resolved_at, resolution) ON agent_journal TO reject_runtime;

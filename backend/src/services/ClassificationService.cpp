@@ -3,25 +3,54 @@
 #include "services/ApplicationService.h"
 #include "services/EmailFilter.h"
 namespace reject {
+Json::Value readClassifiedEmail(const std::string &id,
+                                const GmailService *gmail) {
+  auto mail = ClassificationRepository{}.email(id);
+  try {
+    if (gmail)
+      gmail->fetchBody(mail);
+    else
+      GmailService(GmailConfig::environment()).fetchBody(mail);
+  } catch (const ApiError &e) {
+    if (e.status == 404)
+      throw;
+    // The saved preview remains usable if Gmail cannot provide a body.
+    mail.removeMember("body");
+  }
+  mail.removeMember("mailbox");
+  mail.removeMember("message_id");
+  return mail;
+}
 Json::Value classifyNext(const LlmClient &client, const std::string &model,
                          const std::string &mailbox, const std::string &id,
-                         const Json::Value &batch, bool recover) {
+                         const Json::Value &batch, const GmailService *gmail) {
   ClassificationRepository repo;
   repo.beginWrite();
   if (!repo.lock())
     throw ApiError(409, "Classification already in progress");
   auto mail = !batch.isNull() && batch["message_id"].isNull()
                   ? Json::Value{}
-                  : repo.next(mailbox, id, recover);
+                  : repo.next(mailbox, id);
+  // Older imports may already have previews. New pending imports are
+  // references.
+  if (!mail.isNull() && mail["thread_id"].asString().empty()) {
+    const bool available =
+        gmail ? gmail->fetchPreview(mail)
+              : GmailService(GmailConfig::environment()).fetchPreview(mail);
+    if (!available) {
+      repo.discard(mail);
+      mail = Json::Value{};
+    }
+  }
   Json::Value result;
   result["processed"] = !mail.isNull();
   std::string reason;
-  if (!mail.isNull() && !recover)
+  if (!mail.isNull())
     reason =
         filterReason(mail["mode"].asString(), mail["sender"].asString(),
                      mail["subject"].asString(), mail["snippet"].asString());
   if (!reason.empty()) {
-    repo.filter(mail, reason);
+    repo.discard(mail);
     result["kind"] = "filtered";
     result["decision"] = reason;
   } else if (!mail.isNull()) {
@@ -30,10 +59,9 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
       input[k] = mail[k];
     auto c = client.classify(input);
     std::string decision = "review", id;
-    if (c.confident && c.kind == "unrelated")
+    if (c.kind == "unrelated" || c.kind == "uncertain")
       decision = "ignored";
-    else if (c.confident && c.kind != "uncertain" && !c.company.empty() &&
-             !c.title.empty()) {
+    else if (c.confident && !c.company.empty() && !c.title.empty()) {
       auto rows = repo.matches(c, mail["sender"].asString() + "\n" +
                                       mail["subject"].asString() + "\n" +
                                       mail["snippet"].asString());
@@ -42,12 +70,14 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
         id = rows[0]["id"].asString();
       }
     }
-    repo.save(mail, c, model, decision, id);
-    if (recover)
-      repo.recovered(mail);
+    if (decision == "ignored")
+      repo.discard(mail);
+    else {
+      repo.save(mail, c, model, decision, id);
+      result["subject"] = mail["subject"];
+    }
     result["decision"] = decision;
     result["kind"] = c.kind;
-    result["subject"] = mail["subject"];
     result["applicationId"] = id;
   }
   if (!batch.isNull()) {

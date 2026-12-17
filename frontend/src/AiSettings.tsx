@@ -5,6 +5,7 @@ import { api, message } from './api';
 
 const providers = {
   ollama: 'Ollama',
+  groq: 'Groq',
   openai: 'OpenAI',
   gemini: 'Google Gemini',
   openrouter: 'OpenRouter',
@@ -90,7 +91,7 @@ export function AiSettings({ close }: { close: () => void }) {
             const next = e.target.value as Provider;
             clearFeedback();
             setProvider(next);
-            setModel(next === saved.provider ? saved.model : '');
+            setModel(next === saved.provider ? saved.model : next === 'groq' ? 'openai/gpt-oss-20b' : '');
             setKey('');
           }}>
             {Object.entries(providers).map(([id, name]) =>
@@ -107,6 +108,9 @@ export function AiSettings({ close }: { close: () => void }) {
             placeholder={keepKey ? 'Leave blank to keep the saved key' : 'Enter your provider key'}
             value={apiKey} onChange={e => { clearFeedback(); setKey(e.target.value); }}/>
         </label>}
+        {provider === 'groq' && <a href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">
+          Get a Groq API key
+        </a>}
         <label>Email pre-filter
           <select value={filterMode} onChange={e => { clearFeedback(); setFilterMode(e.target.value); }}>
             <option value="off">Off</option>
@@ -116,7 +120,7 @@ export function AiSettings({ close }: { close: () => void }) {
         </label>
         <p>{filterMode === 'off' ? 'Send every pending message to the model.'
           : filterMode === 'strict' ? 'Only send messages with hiring signals. This can miss job updates.'
-          : 'Skip clear signs of unrelated mail. Send uncertain messages to the model.'} Previously skipped mail stays in Skipped emails.</p>
+          : 'Skip clear signs of unrelated mail. Send uncertain messages to the model.'} Skipped previews are discarded.</p>
         <div className="ai-info">
           {needsKey ? <p>{providers[provider]} will receive email previews or draft inputs when you use those features. Usage charges may apply. Saved keys are encrypted.</p>
             : provider === 'ollama' ? <p>Start Ollama and install the model on a host reachable from Follow.</p>

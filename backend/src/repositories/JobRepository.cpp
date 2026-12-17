@@ -2,26 +2,16 @@
 #include "services/ApplicationService.h"
 namespace reject {
 JobRepository::JobRepository() { query("SET statement_timeout TO 3000"); }
-Json::Value JobRepository::enqueue(const std::string &kind, bool batch,
-                                   const std::string &mailbox,
-                                   const std::string &message) {
+Json::Value JobRepository::enqueue(const std::string &kind, bool batch) {
   beginWrite();
   query("SELECT pg_advisory_xact_lock(723645985)");
   auto rows =
       query("SELECT id::text,state,total FROM background_jobs WHERE kind=$1 "
             "AND state IN ('running','queued')",
             {kind});
-  if (!rows.empty() && (!message.empty() || rows[0]["total"].isNull() == batch))
+  if (!rows.empty() && rows[0]["total"].isNull() == batch)
     throw ApiError(409, "Another classification is already active");
-  if (rows.empty() && !message.empty()) {
-    rows = query(
-        R"(INSERT INTO background_jobs(kind,mailbox,message_id,recover_filtered)
-      SELECT 'classify',m.mailbox,m.message_id,true FROM filtered_emails f
-      JOIN gmail_messages m USING(mailbox,message_id)
-      WHERE m.seen_in_scan AND m.mailbox=$1 AND m.message_id=$2
-      RETURNING id::text,state)",
-        {mailbox, message});
-  } else if (rows.empty() && batch) {
+  if (rows.empty() && batch) {
     query(R"(DELETE FROM classification_batch_items i USING background_jobs j
              WHERE i.job_id=j.id AND j.state IN ('failed','cancelled'))");
     rows = query(R"(WITH pending AS MATERIALIZED (
@@ -55,24 +45,38 @@ Json::Value JobRepository::enqueue(const std::string &kind, bool batch,
   commit();
   return rows[0];
 }
+void JobRepository::pauseForLimit(const Json::Value &job,
+                                  const std::string &detail, int seconds) {
+  query(R"(UPDATE background_jobs SET state='queued',paused=true,attempts=0,
+      lease_until=NULL,detail=$3,available_at=now()+make_interval(secs=>$4::int)
+      WHERE id=$1 AND generation=$2 AND kind='classify' AND state='running')",
+        {job["id"].asString(), job["generation"].asString(), detail,
+         std::to_string(seconds)});
+}
 Json::Value JobRepository::control(const std::string &id,
                                    const std::string &action) {
   auto rows = query(R"(UPDATE background_jobs SET
       paused=($2='pause'),
+      detail=CASE WHEN $2 IN ('resume','cancel') THEN '' ELSE detail END,
       state=CASE WHEN $2='cancel' THEN 'cancelled' ELSE state END,
       lease_until=CASE WHEN $2='cancel' THEN NULL ELSE lease_until END,
       available_at=CASE WHEN $2='cancel' THEN now() ELSE available_at END
-    WHERE id=$1 AND total IS NOT NULL AND state IN ('queued','running')
+    WHERE id=$1 AND kind='classify' AND (total IS NOT NULL OR paused)
+      AND state IN ('queued','running')
+      AND ($2 <> 'resume' OR (paused AND available_at <= now()) OR detail NOT LIKE '%rate limit reached')
     RETURNING id::text,state,paused::int)",
                     {id, action});
   if (rows.empty())
-    throw ApiError(409, "Batch is no longer active");
+    throw ApiError(409, "Classification is inactive or still rate limited");
   return rows[0];
 }
 Json::Value JobRepository::latest() {
   return query(
       R"(SELECT DISTINCT ON(kind) id::text AS id,kind,state,attempts,detail,
       processed,imported,total,related,unrelated,uncertain,skipped,filtered,paused::int,
+      CASE WHEN paused AND detail LIKE '%rate limit reached'
+        THEN greatest(0,ceil(extract(epoch FROM available_at-now())))::int
+      END AS "retryAfter",
       floor(extract(epoch FROM (CASE WHEN state IN ('queued','running')
         THEN now() ELSE available_at END - queued_at)))::int AS "elapsedSeconds"
       FROM background_jobs ORDER BY kind,background_jobs.id DESC)");
@@ -88,7 +92,7 @@ Json::Value JobRepository::claim(int timeout) {
    ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
    UPDATE background_jobs j SET state='running',attempts=attempts+1,generation=generation+1,
      lease_until=now()+make_interval(secs=>$1::int),detail='' FROM ready WHERE j.id=ready.id
-   RETURNING j.id::text,generation::text,kind,mailbox,attempts,total,recover_filtered::int,
+   RETURNING j.id::text,generation::text,kind,mailbox,attempts,total,
      CASE WHEN total IS NULL THEN message_id ELSE
        (SELECT i.message_id FROM classification_batch_items i
         WHERE i.job_id=j.id AND i.position=j.processed+1 AND i.mailbox=j.mailbox)

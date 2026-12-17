@@ -14,16 +14,14 @@ Json::Value GmailRepository::connectionInfo() {
 }
 Json::Value GmailRepository::status() {
   auto rows = query("SELECT mailbox, refresh_secret IS NOT NULL AS connected,"
-                    "(SELECT count(*) FROM gmail_messages WHERE seen_in_scan) AS messages FROM "
+                    "(SELECT count(*) FROM gmail_messages WHERE seen_in_scan) "
+                    "AS messages FROM "
                     "gmail_connection");
   Json::Value status;
   status["connected"] = !rows.empty() && rows[0]["connected"] == "t";
   status["mailbox"] = rows.empty() ? Json::Value{} : rows[0]["mailbox"];
   status["messages"] = Json::Int64(
       rows.empty() ? 0 : std::stoll(rows[0]["messages"].asString()));
-  status["recent"] = query(R"(SELECT message_id AS id, sender, subject, snippet,
-    to_char(received_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "receivedAt"
-    FROM gmail_messages WHERE seen_in_scan ORDER BY received_at DESC, message_id DESC LIMIT 10)");
   return status;
 }
 void GmailRepository::connect(const std::string &mailbox,
@@ -51,7 +49,8 @@ bool GmailRepository::recordProgress(const Json::Value &job, int processed,
                    imported=imported+$4 WHERE id=$1 AND generation=$2
                    AND kind='sync' AND state='running' RETURNING id)",
                 {job["id"].asString(), job["generation"].asString(),
-                 std::to_string(processed), std::to_string(imported)}).empty();
+                 std::to_string(processed), std::to_string(imported)})
+              .empty();
 }
 void GmailRepository::startScan() {
   query("UPDATE gmail_messages SET seen_in_scan=false WHERE seen_in_scan");
@@ -76,16 +75,11 @@ bool GmailRepository::known(const std::string &mailbox, const std::string &id,
               .empty();
 }
 void GmailRepository::insert(const std::string &mailbox, const std::string &id,
-                             const std::string &thread,
-                             const std::string &millis,
-                             const std::string &sender,
-                             const std::string &subject,
-                             const std::string &snippet) {
-  query("INSERT INTO "
-        "gmail_messages(mailbox,message_id,thread_id,received_at,sender,"
-        "subject,snippet) "
-        "VALUES ($1,$2,$3,to_timestamp($4::bigint / 1000.0),$5,$6,$7) ON "
-        "CONFLICT DO NOTHING",
-        {mailbox, id, thread, millis, sender, subject, snippet});
+                             const std::string &millis) {
+  // Pending work stores a Gmail reference, never the email's content.
+  query(
+      R"(INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+      VALUES ($1,$2,'',to_timestamp($3::bigint/1000.0),'','','') ON CONFLICT DO NOTHING)",
+      {mailbox, id, millis});
 }
 } // namespace reject

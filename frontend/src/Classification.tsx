@@ -1,8 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { FilteredEmails } from './FilteredEmails';
-import { JobButton } from './JobButton';
-import { useEffect, useState } from 'react';
+import { Jobs, active } from './JobButton';
+import { useContext, useEffect, useState } from 'react';
 import { api, applications, message, type Page } from './api';
 
 interface Review { mailbox: string; id: string; subject: string; sender: string; snippet: string; kind: string; company: string; title: string }
@@ -38,7 +37,9 @@ function ReviewForm({ row, saved }: { row: Review; saved: () => void }) {
     <Button variant="outline" disabled={busy} onClick={()=>resolve('')}>Dismiss</Button></div>{error && <p role="alert">{error}</p>}</li>;
 }
 
-export function Classification() {
+export function Reviews({ onReview }: { onReview: () => void }) {
+  const { classify } = useContext(Jobs)!;
+  const completed = active(classify) ? undefined : classify?.id;
   const [rows, setRows] = useState<Review[]>();
   const [revision, refresh] = useState(0);
   const [error, setError] = useState('');
@@ -50,20 +51,12 @@ export function Classification() {
       .then(setRows)
       .catch(e => { if (!abort.signal.aborted) setError(message(e)); });
     return () => abort.abort();
-  }, [revision]);
-  return <div>
-    <section className="panel">
-      <h2>Email classification</h2>
-      <p>Your AI settings control which Inbox emails pass the local filter. The model receives their sender, subject and preview. Provider charges may apply.</p>
-      <JobButton kind="classify" onComplete={reload}/>
-    </section>
-    <FilteredEmails revision={revision}/>
-    <section className="panel">
-      <h2>Needs review</h2>
-      {error ? <p role="alert">{error} <Button variant="outline" onClick={reload}>Retry</Button></p>
-        : !rows ? <p role="status">Loading matches…</p>
-        : !rows.length ? <p>No matches waiting for review.</p>
-        : <ul>{rows.map(row => <ReviewForm key={row.mailbox + ':' + row.id} row={row} saved={reload}/>)}</ul>}
-    </section>
-  </div>;
+  }, [revision, completed]);
+  return <section className="panel">
+    <h2>Needs review</h2>
+    {error ? <p role="alert">{error} <Button variant="outline" onClick={reload}>Retry</Button></p>
+      : !rows ? <p role="status">Loading matches…</p>
+      : !rows.length ? <p>No matches waiting for review.</p>
+      : <ul>{rows.map(row => <ReviewForm key={row.mailbox + ':' + row.id} row={row} saved={() => { reload(); onReview(); }}/>)}</ul>}
+  </section>;
 }

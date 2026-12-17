@@ -43,11 +43,12 @@ GoogleReply requestGoogle(const std::string &url, const std::string &form,
     curl_easy_setopt(h, CURLOPT_HTTPAUTH, CURLAUTH_BEARER);
     curl_easy_setopt(h, CURLOPT_XOAUTH2_BEARER, bearer.c_str());
   }
-  prepareJobRequest(h, true);
+  prepareJobRequest(h, Provider::Gmail);
   if (curl_easy_perform(h) != CURLE_OK)
     throw ApiError(502, "Could not reach Gmail");
   long status{};
   curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &status);
+  checkRateLimit(h, status, Provider::Gmail);
   Json::Value json;
   if (!body.empty()) {
     std::unique_ptr<Json::CharReader> reader(

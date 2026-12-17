@@ -28,6 +28,30 @@ DO $$ BEGIN
     ASSERT EXISTS (SELECT FROM gmail_connection WHERE history_id='' AND snapshot_id='' AND page_token='');
     ASSERT EXISTS (SELECT FROM gmail_messages WHERE message_id='old' AND NOT seen_in_scan);
 END $$;
+INSERT INTO companies(name) VALUES ('Example') RETURNING id AS company_id \gset
+INSERT INTO applications(company_id,job_title) VALUES (:company_id,'Engineer') RETURNING id AS app_id \gset
+INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+    SELECT 'fixture@example.invalid',id,'thread',now(),'sender','subject','preview'
+    FROM unnest(ARRAY['application','unrelated','uncertain','linked','filtered']) id;
+INSERT INTO filtered_emails VALUES ('fixture@example.invalid','filtered','shopping');
+INSERT INTO email_classifications(mailbox,message_id,kind,company,title,model,decision,application_id)
+    SELECT mailbox,message_id,CASE WHEN message_id='linked' THEN 'uncertain' ELSE message_id END,
+        '','','fixture',CASE WHEN message_id='linked' THEN 'matched' ELSE 'review' END,
+        CASE WHEN message_id='linked' THEN :app_id END
+    FROM gmail_messages WHERE message_id NOT IN ('old','filtered');
+INSERT INTO background_jobs(kind,mailbox,total,paused)
+    VALUES ('classify','fixture@example.invalid',1,true) RETURNING id AS batch_id \gset
+INSERT INTO classification_batch_items(job_id,position,mailbox,message_id)
+    VALUES (:batch_id,1,'fixture@example.invalid','old');
+\i db/migrations/012_job_mail.sql
+DO $$ BEGIN
+    ASSERT EXISTS (SELECT FROM classification_batch_items i JOIN background_jobs j ON i.job_id=j.id
+        WHERE j.paused AND i.message_id='old');
+    ASSERT (SELECT count(*) = 2 FROM email_classifications);
+    ASSERT (SELECT count(*) = 2 FROM gmail_messages WHERE message_id IN ('application','linked') AND snippet='preview');
+    ASSERT (SELECT count(*) = 4 FROM gmail_messages WHERE thread_id || sender || subject || snippet = '');
+    ASSERT (SELECT count(*) = 3 FROM filtered_emails WHERE reason='excluded' AND message_id IN ('unrelated','uncertain','filtered'));
+END $$;
 ROLLBACK;
 SQL
 export APP_DB_PASSWORD="$(openssl rand -hex 24)"
@@ -50,7 +74,7 @@ DO $$
 DECLARE company bigint; app bigint;
 BEGIN
     ASSERT current_setting('idle_in_transaction_session_timeout')::interval = interval '120 seconds';
-    ASSERT (SELECT count(*) = 10 FROM schema_migrations);
+    ASSERT (SELECT count(*) = 12 FROM schema_migrations);
     INSERT INTO companies(name) VALUES ('Fixture') RETURNING id INTO company;
     INSERT INTO applications(company_id, job_title) VALUES (company, 'Engineer') RETURNING id INTO app;
     INSERT INTO application_status_history(application_id,to_status) VALUES (app,'saved');

@@ -91,25 +91,53 @@ def exercise(protocol, model):
         assert len(encrypted) > len(token) and token not in encrypted
         api("gmail/ai-save", dict(draft, provider="gemini"), 400)
         api("gmail/ai-save", dict(cloud, apiKey="", model="new-model"))
+        # No implicit credential sharing when moving between cloud providers.
+        groq = dict(draft, provider="groq", model="openai/gpt-oss-20b")
+        api("gmail/ai-save", groq, 400)
+        groq_key = secrets.token_hex(32)
+        configured = api("gmail/ai-save", dict(groq, apiKey=groq_key))
+        assert configured["provider"] == "groq" and configured["hasKey"]
+        assert groq_key not in json.dumps(configured) and configured == api("gmail/ai-settings")
+        api("gmail/ai-save", groq)
+        api("gmail/ai-save", dict(draft, provider="openai"), 400)
         assert api("gmail/ai-reset", {}) == defaults
         model.expected_model = "local-fixture"
         local = dict(draft, provider="ollama", model=model.expected_model)
         api("gmail/ai-save", local)
         assert api("gmail/classify", {})["decision"] == "ignored"
-        sql("DELETE FROM email_classifications")
+        assert api("gmail/reviews")==[]
+        assert api("gmail/classified?page=1")["items"]==[]
+        sql("""DELETE FROM filtered_emails;
+          UPDATE gmail_messages SET thread_id='t',sender='Example', subject='Interview invitation',
+            snippet='Model Fixture hiring a Designer'""")
         api("gmail/ai-reset", {})
         model.expected_model = "fixture"
         fields = {"companyName": "Model Fixture", "jobTitle": "Designer"}
         app = api("applications", fields, 201)
+        assert api("gmail/classified?page=1") == {"more": False, "items": []}
+        api("gmail/classified?page=0", expected=400)
+        api("gmail/classified?page=1&scope=bad", expected=400)
+        api("gmail/email?id=1", expected=404)
+        api("gmail/email?id=bad%2Fpath", expected=400)
         model.answer = {"kind": "interview"}
         api("gmail/classify", {}, 502)
         model.answer.update(company="Model Fixture", title="Designer", confident=True)
         assert api("gmail/classify", {})["applicationId"] == app["id"]
         api("applications", fields, 201)
         assert api("gmail/classify", {})["decision"] == "review"
-        model.answer.update(kind="unrelated", confident=False)
+        model.answer.update(kind="assessment", confident=False)
         assert api("gmail/classify", {})["decision"] == "review"
         assert api("gmail/classify", {}) == {"processed": False}
+        items = api("gmail/classified?page=1")["items"]
+        assert [row["kind"] for row in items] == ["interview", "interview", "assessment"]
+        assert [row["decision"] for row in items] == ["matched", "review", "review"]
+        assert items[0]["title"] == "Designer" and items[0]["receivedAt"].endswith("Z")
+        detail = api("gmail/email?id=" + items[0]["id"])
+        assert detail["subject"] == "Interview invitation" and "body" not in detail
+        assert "mailbox" not in detail and "message_id" not in detail
+        assert [row["status"] for row in items] == ["saved", None, None]
+        assert all(not {"sender", "subject", "snippet"}.intersection(row) for row in items)
+        assert api("gmail/classified?scope=jobs&page=1")["items"] == items
         rows = api("gmail/reviews")
         assert len(rows) == 2
         for row, chosen in zip(rows, [app["id"], ""]):
@@ -117,6 +145,21 @@ def exercise(protocol, model):
             api("gmail/review", decision)
             api("gmail/review", decision, 409)
         assert api("gmail/reviews") == []
+        assert {r["decision"] for r in api("gmail/classified?page=1")["items"]} == {"matched", "ignored"}
+        sql("""UPDATE gmail_messages SET seen_in_scan=false WHERE message_id='1';
+            INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
+            SELECT 'classifier@example.invalid',i::text,'t',now(),'Example','Example','Example'
+            FROM generate_series(10,20) i;
+            INSERT INTO email_classifications(mailbox,message_id,kind,company,title,model,decision)
+            SELECT mailbox,message_id,'interview','','','fixture','ignored'
+            FROM gmail_messages WHERE length(message_id)=2""")
+        api("gmail/email?id=1", expected=404)
+        first = api("gmail/classified?page=1")
+        second = api("gmail/classified?page=2")
+        assert first["more"] and not second["more"]
+        assert len(first["items"]) == 10 and len(second["items"]) == 3
+        ids = {row["id"] for row in first["items"] + second["items"]}
+        assert len(ids) == 13 and "1" not in ids
         assert api("applications/" + app["id"]) == app
     finally:
         server.terminate()

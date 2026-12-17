@@ -1,4 +1,4 @@
-import { Jobs, active, useJobs } from './JobButton';
+import { Jobs, RateLimitNotice, active, useJobs } from './JobButton';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -9,6 +9,7 @@ import { RecordDialog } from './RecordDialog';
 import './styles.css';
 import { Analytics } from './Analytics';
 import { Gmail } from './Gmail';
+import { EmailDetail } from './EmailDetail';
 
 const sorts = { updatedAt: 'Last updated', createdAt: 'Date added', companyName: 'Company', jobTitle: 'Job title' };
 function readQuery() {
@@ -51,7 +52,11 @@ function ThemeToggle() {
 
 function App() {
   const [hash, setHash] = useState(location.hash);
-  const gmail = hash === '#gmail';
+  const route = /^#gmail(?:\/([1-9]\d{0,5})(?:\/([\w-]{1,128}))?)?$/.exec(hash);
+  const classification = hash === '#gmail/classification';
+  const gmail = Boolean(route) || classification;
+  const page = Number(route?.[1] ?? 1);
+  const emailId = route?.[2];
   const analytics = hash === '#analytics';
   const jobs = useJobs(gmail);
   useEffect(() => {
@@ -60,9 +65,9 @@ function App() {
     return () => window.removeEventListener('hashchange', change);
   }, []);
   useEffect(() => {
-    document.title = gmail ? 'Gmail · Follow' : analytics ? 'Analytics · Follow' : 'Application dashboard · Follow';
+    document.title = classification ? 'Email classification · Follow' : gmail ? 'Gmail · Follow' : analytics ? 'Analytics · Follow' : 'Application dashboard · Follow';
     window.scrollTo(0, 0);
-  }, [gmail, analytics]);
+  }, [gmail, analytics, emailId, classification]);
 
   return <>
     <header className="mast" id="dashboard"><div className="wrap">
@@ -78,7 +83,9 @@ function App() {
       </nav>
       <ThemeToggle/>
     </div></header>
-    {gmail ? <Jobs.Provider value={jobs}><Gmail/></Jobs.Provider>
+    <RateLimitNotice job={jobs.classify} classification={classification}/>
+    {emailId ? <EmailDetail key={emailId} id={emailId} page={page}/>
+      : gmail ? <Jobs.Provider value={jobs}><Gmail classification={classification} page={page} returnToTable={!!route?.[1]}/></Jobs.Provider>
       : analytics ? <Analytics/> : <Dashboard/>}
   </>;
 }

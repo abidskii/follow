@@ -4,6 +4,7 @@
 #include <string>
 
 namespace reject {
+class GmailRepository;
 struct GmailConfig {
   std::string clientId, clientSecret, redirect, key;
   static GmailConfig environment();
@@ -21,6 +22,7 @@ GoogleReply requestGoogle(const std::string &url, const std::string &form,
 class GmailService {
   GmailConfig config;
   GoogleRequest request;
+  std::string accessToken(GmailRepository &repo, const Json::Value &info) const;
   std::string seal(const std::string &plain) const;
   std::string open(const std::string &cipher) const;
 
@@ -34,6 +36,8 @@ public:
   void callback(const std::string &cookie, const std::string &state,
                 const std::string &code) const;
   Json::Value sync(const Json::Value &job = {}) const;
+  void fetchBody(Json::Value &mail) const;
+  bool fetchPreview(Json::Value &mail) const;
   void disconnect() const;
 };
 } // namespace reject
