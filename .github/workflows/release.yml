@@ -11,10 +11,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: |
@@ -38,13 +38,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: npm ci --prefix frontend
+      - name: Pull public images with an isolated Docker configuration
+        run: |
+          export DOCKER_CONFIG="$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXXXX")"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          docker pull postgres:18.7
+          docker pull caddy:2-alpine
       - name: Test release image, browser and authenticated ingress
         run: |
           export SMOKE_BROWSER="$(command -v google-chrome)"
@@ -57,7 +63,7 @@ jobs:
           docker save follow-tested:release | gzip > image.tar.gz
           echo "sha256=$(sha256sum image.tar.gz | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - if: startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: tested-image
           path: ${{ runner.temp }}/image.tar.gz
@@ -71,7 +77,7 @@ jobs:
       packages: write
       contents: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: tested-image
       - name: Verify the tested archive before loading it
