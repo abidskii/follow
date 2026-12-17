@@ -51,11 +51,19 @@ jobs:
           echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
           docker pull postgres:18.7
           docker pull caddy:2-alpine
-      - name: Test release image, browser and authenticated ingress
+      - name: Install the same Chrome Headless Shell used by the test job
+        working-directory: agent
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/smoke-browsers
         run: |
-          export SMOKE_BROWSER="$(command -v google-chrome)"
-          test -x "$SMOKE_BROWSER"
-          bash deploy/docker/smoke.sh follow-tested:release
+          npm ci
+          npx --no-install playwright install --with-deps --only-shell chromium
+          browser=$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name chrome-headless-shell -print -quit)
+          test -x "$browser"
+          "$browser" --version
+          echo "SMOKE_BROWSER=$browser" >> "$GITHUB_ENV"
+      - name: Test release image, browser and authenticated ingress
+        run: bash deploy/docker/smoke.sh follow-tested:release
       - if: startsWith(github.ref, 'refs/tags/v')
         id: archive
         run: |

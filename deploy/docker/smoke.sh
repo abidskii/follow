@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 # Uses a fresh project, database volume, passwords and an ephemeral host port.
 set -euo pipefail
-trap 'echo "Smoke check failed at line $LINENO" >&2' ERR
+report_failure() {
+  echo "Smoke check failed at line $1" >&2
+  if [[ ${GITHUB_ACTIONS:-} == true ]]; then
+    echo "::error file=deploy/docker/smoke.sh,line=$1::Release smoke check failed during $stage"
+  fi
+}
+stage=setup
+trap 'report_failure "$LINENO"' ERR
 cd "$(dirname "$0")/../.."
 project="follow-smoke-$(openssl rand -hex 8)"
 export POSTGRES_PASSWORD="$(openssl rand -hex 32)" APP_DB_PASSWORD="$(openssl rand -hex 32)"
@@ -22,7 +29,9 @@ cleanup() {
   rm -rf "$scratch"
 }
 trap cleanup EXIT
+stage="image build and service startup"
 "${compose[@]}" up -d "$build_flag" --wait
+stage="container and API checks"
 address=$("${compose[@]}" port app 8080)
 [[ $address == 127.0.0.1:* ]]
 base="http://$address"
@@ -39,6 +48,7 @@ test "$("${compose[@]}" exec -T app id -u)" = 65534
 echo '{"command":"journal","id":"1"}' | "${compose[@]}" exec -T app follow_agent | python3 -c 'import json,sys; assert json.load(sys.stdin)=={"result":[]}'
 row=$(curl -fsS -H 'Content-Type: application/json' -d '{"companyName":"Release fixture","jobTitle":"Engineer"}' "$base/api/v1/applications")
 id=$(python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])' <<< "$row")
+stage="database outage and recovery"
 "${compose[@]}" stop db
 test "$(curl -s -o /dev/null -w '%{http_code}' "$base/health/ready")" = 503
 curl -fsS "$base/health/live" >/dev/null
@@ -49,10 +59,12 @@ curl -fsS --retry 20 --retry-all-errors --retry-delay 1 "$base/health/ready" >/d
 curl -fsS "$base/api/v1/applications/$id/history" | python3 -c 'import json,sys; assert json.load(sys.stdin)[0]["toStatus"]=="saved"'
 
 if [[ -n ${SMOKE_BROWSER:-} ]]; then
+  stage="browser checks"
   node frontend/tests/release.mjs "$base"
 fi
 
 # Verify the supplied ingress using a temporary local CA and synthetic login.
+stage="authenticated HTTPS checks"
 password=$(openssl rand -hex 24)
 hash=$(printf '%s' "$password" | docker run --rm -i caddy:2-alpine caddy hash-password)
 docker run -d --name "$project-ingress" --network "${project}_default" \
