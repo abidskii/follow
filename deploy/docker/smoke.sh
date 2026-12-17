@@ -70,16 +70,40 @@ hash=$(printf '%s' "$password" | docker run --rm -i caddy:2-alpine caddy hash-pa
 docker run -d --name "$project-ingress" --network "${project}_default" \
   -p 127.0.0.1::8443 -e TRACKER_HOST=localhost:8443 -e TRACKER_UPSTREAM=app:8080 \
   -e TRACKER_PASSWORD_HASH="$hash" -v "$PWD/deploy/ingress/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2-alpine >/dev/null
+stage="Caddy port discovery"
 port=$(docker port "$project-ingress" 8443/tcp)
+[[ $port =~ ^127\.0\.0\.1:[0-9]+$ ]]
+stage="Caddy certificate generation"
 for _ in {1..30}; do
-  if docker cp "$project-ingress:/data/caddy/pki/authorities/local/root.crt" "$scratch/root.crt" 2>/dev/null; then break; fi
+  if docker cp "$project-ingress:/data/caddy/pki/authorities/local/root.crt" "$scratch/root.crt" 2>/dev/null &&
+    openssl x509 -in "$scratch/root.crt" -noout 2>/dev/null; then break; fi
   sleep 1
 done
-https=(curl --cacert "$scratch/root.crt" --connect-to "localhost:8443:$port")
+openssl x509 -in "$scratch/root.crt" -noout
+
+# Caddy can create its CA before its listener and leaf certificate are ready.
+# Retry transport failures only. An unexpected HTTP response must fail immediately.
+stage="Caddy TLS startup"
+https=(curl --noproxy '*' --connect-timeout 2 --max-time 5 --cacert "$scratch/root.crt" --connect-to "localhost:8443:$port")
+"${https[@]}" --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 30 \
+  -sS -o /dev/null https://localhost:8443/
+
+check_status() {
+  local expected="$1" path="$2" actual
+  shift 2
+  stage="HTTPS $path (expected $expected)"
+  actual=$("${https[@]}" -sS -o /dev/null -w '%{http_code}' "$@" "https://localhost:8443$path") || return 1
+  if [[ $actual != "$expected" ]]; then
+    stage="HTTPS $path (expected $expected, got $actual)"
+    echo "$stage" >&2
+    return 1
+  fi
+}
 for path in / /theme.js /health/ready /api/v1/applications /api/v1/gmail/jobs /api/v1/gmail/callback; do
-  test "$("${https[@]}" -s -o /dev/null -w '%{http_code}' "https://localhost:8443$path")" = 401
+  check_status 401 "$path"
 done
-"${https[@]}" -fsS -u "operator:$password" https://localhost:8443/api/v1/dashboard >/dev/null
-test "$("${https[@]}" -sS -u operator:wrong -o /dev/null -w '%{http_code}' https://localhost:8443/api/v1/dashboard)" = 401
-test "$("${https[@]}" -sS -u "operator:$password" -H 'Origin: https://other.invalid' \
-  -H 'Content-Type: application/json' -d '{}' -o /dev/null -w '%{http_code}' https://localhost:8443/api/v1/applications)" = 403
+check_status 200 /api/v1/dashboard -u "operator:$password"
+check_status 401 /api/v1/dashboard -u operator:wrong
+check_status 403 /api/v1/applications -u "operator:$password" -H 'Origin: https://other.invalid' \
+  -H 'Content-Type: application/json' -d '{}'
+echo "Authenticated HTTPS checks passed"
