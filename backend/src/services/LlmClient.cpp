@@ -1,5 +1,6 @@
 #include "services/LlmClient.h"
 #include "services/ApplicationService.h"
+#include "services/ClassificationActivity.h"
 #include "services/JobWorkers.h"
 #include <cstdlib>
 #include <curl/curl.h>
@@ -37,14 +38,14 @@ const std::set<std::string> kinds{"unrelated",  "uncertain", "application",
 } // namespace
 HttpLlmClient::HttpLlmClient() : HttpLlmClient(activeAiConfig()) {}
 HttpLlmClient::HttpLlmClient(AiConfig config)
-    : protocol(std::move(config.protocol)), endpoint(std::move(config.endpoint)),
-      model(std::move(config.model)), key(std::move(config.key)) {
+    : protocol(std::move(config.protocol)),
+      endpoint(std::move(config.endpoint)), model(std::move(config.model)),
+      key(std::move(config.key)), providerName(std::move(config.provider)) {
   if (protocol.empty())
     protocol = "chat";
   if ((protocol != "chat" && protocol != "ollama") || model.empty() ||
       endpoint.empty() || key.find_first_of("\r\n") != key.npos)
-    throw ApiError(503,
-                   "Choose a provider and model in AI settings first");
+    throw ApiError(503, "Choose a provider and model in AI settings first");
 }
 Json::Value HttpLlmClient::generate(const std::string &instruction,
                                     const Json::Value &input) const {
@@ -86,11 +87,23 @@ Json::Value HttpLlmClient::generate(const std::string &instruction,
   curl_easy_setopt(h.get(), CURLOPT_WRITEDATA, &response);
   long status{};
   auto provider = endpoint.starts_with("https://api.groq.com/")
-                      ? Provider::Groq : Provider::Model;
+                      ? Provider::Groq
+                      : Provider::Model;
+  ClassificationActivity::stage("Waiting for request slot");
   prepareJobRequest(h.get(), provider);
-  if (curl_easy_perform(h.get()) != CURLE_OK ||
+  ClassificationActivity::stage("Waiting for model");
+  const auto transfer = curl_easy_perform(h.get());
+  if (transfer == CURLE_OPERATION_TIMEDOUT)
+    throw ApiError(502, "Model request timed out");
+  if (transfer != CURLE_OK ||
       curl_easy_getinfo(h.get(), CURLINFO_RESPONSE_CODE, &status) != CURLE_OK)
     throw ApiError(502, "Classification provider request failed");
+  Json::Value metrics;
+  metrics["httpStatus"] = static_cast<int>(status);
+  curl_off_t micros{};
+  if (curl_easy_getinfo(h.get(), CURLINFO_TOTAL_TIME_T, &micros) == CURLE_OK)
+    metrics["apiMs"] = static_cast<int>(micros / 1000);
+  ClassificationActivity::stage("Checking response", metrics);
   checkRateLimit(h.get(), status, provider);
   if (status != 200)
     throw ApiError(502, "Classification provider request failed");

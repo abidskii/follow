@@ -14,7 +14,7 @@ public:
 };
 class HttpLlmClient final : public LlmClient {
 public:
-  std::string protocol, endpoint, model, key;
+  std::string protocol, endpoint, model, key, providerName;
   HttpLlmClient();
   explicit HttpLlmClient(AiConfig config);
   Json::Value generate(const std::string &instruction,

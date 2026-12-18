@@ -1,6 +1,7 @@
 #include "services/JobWorkers.h"
 #include "repositories/JobRepository.h"
 #include "services/ApplicationService.h"
+#include "services/ClassificationActivity.h"
 #include "services/ClassificationService.h"
 #include "services/GmailService.h"
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
+#include <optional>
 namespace reject {
 namespace {
 using namespace std::chrono_literals;
@@ -49,6 +51,7 @@ int setting(const char *key, int fallback, int limit) {
   return n;
 }
 void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
+  std::optional<ClassificationActivity> activity;
   std::string summary = "Complete";
   bool more = false;
   std::string detail;
@@ -58,7 +61,12 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
       GmailService service(GmailConfig::environment());
       more = service.sync(job)["more"].asBool();
     } else {
+      activity.emplace(job);
       HttpLlmClient client;
+      Json::Value info;
+      info["model"] = client.model;
+      info["provider"] = client.providerName;
+      ClassificationActivity::stage("Reading Gmail", info);
       if (!job["total"].isNull()) {
         classifyNext(client, client.model, job["mailbox"].asString(),
                      job["message_id"].asString(), job);
@@ -76,11 +84,17 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
     }
   } catch (const RateLimit &e) {
     if (job["kind"] == "classify") {
+      ClassificationActivity::finish(e.what());
       repo.pauseForLimit(job, e.what(), e.seconds);
       return;
     }
     detail = e.what();
   } catch (const ApiError &e) {
+    ClassificationActivity::finish(a.stop.stop_requested() ? "Interrupted"
+                                   : a.expired()           ? "Attempt timed out"
+                                   : e.status == 500
+                                       ? "Internal processing error"
+                                       : e.what());
     if (!a.expired() &&
         (e.status == 400 || e.status == 403 || e.status == 503)) {
       repo.finish(job, "failed",
@@ -90,6 +104,7 @@ void run(JobRepository &repo, const Json::Value &job, Attempt &a) {
     detail = "Provider or mailbox temporarily unavailable";
   } catch (const std::exception &) {
     detail = "Temporary processing failure";
+    ClassificationActivity::finish("Processing failed");
   }
   if (detail.empty()) {
     repo.finish(job, more ? "queued" : "succeeded",

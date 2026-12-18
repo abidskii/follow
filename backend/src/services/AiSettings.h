@@ -4,6 +4,7 @@
 namespace reject {
 struct AiConfig {
   std::string protocol, endpoint, model, key;
+  std::string provider = "server";
 };
 AiConfig activeAiConfig();
 Json::Value aiSettings();

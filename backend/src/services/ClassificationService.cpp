@@ -1,6 +1,7 @@
 #include "services/ClassificationService.h"
 #include "repositories/ClassificationRepository.h"
 #include "services/ApplicationService.h"
+#include "services/ClassificationActivity.h"
 #include "services/EmailFilter.h"
 namespace reject {
 Json::Value readClassifiedEmail(const std::string &id,
@@ -42,7 +43,7 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
       mail = Json::Value{};
     }
   }
-  Json::Value result;
+  Json::Value result, activity;
   result["processed"] = !mail.isNull();
   std::string reason;
   if (!mail.isNull())
@@ -57,7 +58,15 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
     Json::Value input;
     for (auto k : {"sender", "subject", "snippet"})
       input[k] = mail[k];
+    Json::Value pending;
+    pending["subject"] = mail["subject"];
+    pending["sender"] = mail["sender"];
+    ClassificationActivity::stage("Preparing request", pending);
     auto c = client.classify(input);
+    ClassificationActivity::stage("Matching application");
+    auto &response = activity["response"];
+    response["kind"] = c.kind;
+    response["confident"] = c.confident;
     std::string decision = "review", id;
     if (c.kind == "unrelated" || c.kind == "uncertain")
       decision = "ignored";
@@ -75,6 +84,10 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
     else {
       repo.save(mail, c, model, decision, id);
       result["subject"] = mail["subject"];
+      activity["subject"] = mail["subject"];
+      activity["messageId"] = mail["message_id"];
+      response["company"] = c.company;
+      response["title"] = c.title;
     }
     result["decision"] = decision;
     result["kind"] = c.kind;
@@ -89,6 +102,13 @@ Json::Value classifyNext(const LlmClient &client, const std::string &model,
                                                    : "related");
   }
   repo.commit();
+  ClassificationActivity::finish(mail.isNull()     ? "Unavailable"
+                                 : !reason.empty() ? "Filtered locally"
+                                 : result["decision"] == "ignored" ? "Discarded"
+                                 : result["decision"] == "matched"
+                                     ? "Linked"
+                                     : "Needs review",
+                                 activity);
   return result;
 }
 } // namespace reject

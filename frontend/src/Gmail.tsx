@@ -3,6 +3,7 @@ import { AiSettings } from './AiSettings';
 import { Button } from '@/components/ui/button';
 import { JobButton, Jobs, SyncProgress } from './JobButton';
 import { Reviews } from './Classification';
+import { ClassificationActivity } from './ClassificationActivity';
 import { ClassifiedEmails } from './ClassifiedEmails';
 import { useContext, useEffect, useState } from 'react';
 import { api, message } from './api';
@@ -90,6 +91,7 @@ export function Gmail({ page, returnToTable, classification }: {
       {connection?.mailbox && <JobButton kind="classify" disabled={!connection.connected || !!jobs.error || !!error}
         onComplete={() => setRevision(n => n + 1)}/>}
     </section>
+    {connection?.mailbox && <ClassificationActivity/>}
   </main>;
   return <main className="wrap gmail-page">
     <div className="hero"><h1>Gmail</h1></div>

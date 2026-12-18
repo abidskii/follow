@@ -58,7 +58,7 @@ function App() {
   const page = Number(route?.[1] ?? 1);
   const emailId = route?.[2];
   const analytics = hash === '#analytics';
-  const jobs = useJobs(gmail);
+  const jobs = useJobs(gmail, classification);
   useEffect(() => {
     const change = () => setHash(location.hash);
     window.addEventListener('hashchange', change);

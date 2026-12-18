@@ -92,7 +92,7 @@ Json::Value JobRepository::claim(int timeout) {
    ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
    UPDATE background_jobs j SET state='running',attempts=attempts+1,generation=generation+1,
      lease_until=now()+make_interval(secs=>$1::int),detail='' FROM ready WHERE j.id=ready.id
-   RETURNING j.id::text,generation::text,kind,mailbox,attempts,total,
+   RETURNING j.id::text,generation::text,kind,mailbox,attempts,total,processed,
      CASE WHEN total IS NULL THEN message_id ELSE
        (SELECT i.message_id FROM classification_batch_items i
         WHERE i.job_id=j.id AND i.position=j.processed+1 AND i.mailbox=j.mailbox)

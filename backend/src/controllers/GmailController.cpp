@@ -4,6 +4,7 @@
 #include "repositories/JobRepository.h"
 #include "services/AiSettings.h"
 #include "services/ApplicationService.h"
+#include "services/ClassificationActivity.h"
 #include "services/ClassificationService.h"
 #include "services/GmailService.h"
 #include <charconv>
@@ -23,6 +24,18 @@ HttpResponsePtr handle(const HttpRequestPtr &req) {
        (action != "ai-save" && action != "ai-test" && action != "review" &&
         action != "classification-control" && !req->getJsonObject()->empty())))
     throw ApiError(400, "Expected an empty JSON object");
+  if (action == "jobs" && !req->query().empty()) {
+    const auto mode = req->getParameter("activity");
+    if (req->getParameters().size() != 1 ||
+        (mode != "private" && mode != "reveal"))
+      throw ApiError(400, "Invalid activity mode");
+    auto jobs = JobRepository{}.latest();
+    for (auto &job : jobs)
+      if (job["kind"] == "classify")
+        job["activity"] =
+            ClassificationActivity::snapshot(job, mode == "reveal");
+    return HttpResponse::newHttpJsonResponse(jobs);
+  }
   if (action == "email") {
     auto id = req->getParameter("id");
     if (req->getParameters().size() != 1 || id.empty() || id.size() > 128 ||

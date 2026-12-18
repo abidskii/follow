@@ -1,5 +1,6 @@
 #include "services/GmailService.h"
 #include "repositories/GmailRepository.h"
+#include "services/ClassificationActivity.h"
 #include "services/ApplicationService.h"
 #include <algorithm>
 #include <chrono>
@@ -189,6 +190,7 @@ void GmailService::disconnect() const {
       success(r);
   }
   repo.disconnect();
+  ClassificationActivity::clear();
 }
 string GmailService::accessToken(GmailRepository &repo,
                                  const Json::Value &info) const {

@@ -410,3 +410,18 @@ dd { min-width: 0; white-space: pre-wrap; }
 .email-detail h1 { margin: .5rem 0 1rem; font-size: clamp(1.25rem, 3vw, 1.8rem); }
 .email-detail time { font-size: .85rem; color: var(--brand-text-muted); }
 .email-body { border-top: 1px solid var(--border); margin-top: 1.4rem; padding-top: 1.4rem; white-space: pre-wrap; line-height: 1.7; }
+
+.activity-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--gap); }
+.activity-toggle { display: flex; align-items: center; gap: .65rem; margin: 1rem 0 .25rem; cursor: pointer; font-size: .9rem; }
+.activity-toggle input { accent-color: var(--primary); width: 1rem; height: 1rem; flex: none; }
+.activity-current, .activity-result pre { background: var(--brand-panel-low); border-radius: var(--radius); padding: 1rem; margin-top: 1rem; }
+.activity-current { border-left: 3px solid var(--primary); }
+.activity h3 { font-size: 1rem; font-weight: 650; margin: 1.25rem 0 .25rem; }
+.activity-result { margin-top: .65rem; border-top: 1px solid var(--border); font-size: .88rem; }
+.activity-result summary { display: flex; align-items: center; gap: .6rem; padding: .85rem 0 .25rem; flex-wrap: wrap; cursor: pointer; }
+.activity-result summary::before { content: '›'; font-size: 1.2rem; color: var(--primary); }
+.activity-result[open] summary::before { transform: rotate(90deg); }
+.activity-result summary span:first-child { flex: 1 1 14rem; font-weight: 600; }
+.activity-info { padding: .65rem; }
+.activity-result pre { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.activity-info a { display: inline-block; margin-top: .5rem; }

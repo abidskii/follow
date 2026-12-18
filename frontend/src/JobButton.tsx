@@ -2,9 +2,12 @@ import { Button } from '@/components/ui/button';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { api, message } from './api';
 
+import type { Attempt } from './ClassificationActivity';
+
 type Kind = 'sync' | 'classify';
 interface Job {
   id: string;
+  activity?: Attempt[];
   kind: Kind;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
   total?: number | null;
@@ -26,22 +29,29 @@ export function active(job?: Job) {
 }
 
 // Share one poll across both actions and keep following a sync off the Gmail page.
-export function useJobs(gmail: boolean) {
+export function useJobs(gmail: boolean, classification: boolean) {
+  const [reveal, setReveal] = useState(false);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [syncReady, setSyncReady] = useState(false);
   const [error, setError] = useState('');
   const [revision, refresh] = useState(0);
   useEffect(() => {
+    if (!classification) setReveal(false);
+    const query = classification ? '?activity=' + (reveal ? 'reveal' : 'private') : '';
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
-        const rows = await api<Job[]>('/gmail/jobs', { signal: controller.signal });
+        const rows = await api<Job[]>('/gmail/jobs' + query, { signal: controller.signal });
         if (controller.signal.aborted) return;
         setJobs(rows);
         setSyncReady(gmail);
         setError('');
         if (!gmail && !rows.some(active)) return;
+        if (classification && rows.some(j => j.kind === 'classify' && active(j) && !j.paused)) {
+          timer = setTimeout(poll, 500);
+          return;
+        }
       } catch (e) {
         if (controller.signal.aborted) return;
         setSyncReady(false);
@@ -51,7 +61,7 @@ export function useJobs(gmail: boolean) {
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [gmail, revision]);
+  }, [gmail, classification, reveal, revision]);
 
   async function enqueue(kind: Kind, all = false) {
     const route = kind + (all ? "-all" : "");
@@ -63,7 +73,7 @@ export function useJobs(gmail: boolean) {
     await api('/gmail/classification-control', { method: 'POST', body: JSON.stringify({ id, action }) });
     refresh(n => n + 1);
   }
-  return { control, syncReady, sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
+  return { control, reveal, setReveal, syncReady, sync: jobs.find(j => j.kind === 'sync'), classify: jobs.find(j => j.kind === 'classify'), enqueue, error };
 }
 
 export const Jobs = createContext<ReturnType<typeof useJobs> | null>(null);

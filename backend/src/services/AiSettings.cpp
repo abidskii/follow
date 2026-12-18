@@ -85,9 +85,10 @@ AiConfig config(const string &provider, const string &model,
     return {"ollama",
             endpoint.empty() ? "http://127.0.0.1:11434/api/chat" : endpoint,
             model,
-            {}};
+            {},
+            provider};
   }
-  return {"chat", cloud.at(provider), model, secret};
+  return {"chat", cloud.at(provider), model, secret, provider};
 }
 Value describe(const Value &row) {
   Value result;

@@ -1,22 +1,121 @@
 # Follow
 
-Follow is a private job application tracker for one operator. The React dashboard and C++ API share one origin. PostgreSQL stores applications, status history, job-related Gmail previews, classifications and background jobs.
-See the [AI harness guide](agent/README.md) for optional job discovery, cover letter drafts and individually approved submissions.
+Follow is a private job application tracker for one person. Track applications and status changes, see how often you get responses and interviews, and optionally use AI to match Gmail updates to jobs you’re tracking.
 
+The dashboard and analytics work without Gmail or an AI account. Follow runs a React and TypeScript frontend, a C++23 API and PostgreSQL 18.
+
+[Quick start](#start-on-a-local-machine) · [Gmail setup](#connect-gmail) · [AI settings](#choose-an-ai-provider) · [Live activity](#watch-classification-activity) · [Troubleshooting](#monitoring-and-troubleshooting) · [Development](#testing-and-delivery)
 
 ## Start on a local machine
 
-Install Docker Engine, Docker Compose and Buildx. On Arch Linux the packages are `docker`, `docker-compose` and `docker-buildx`. Start Docker with `sudo systemctl start docker`. Run the following commands from this repository. Use `sudo docker` if your account requires it.
+Install Docker Engine, Docker Compose, Buildx and OpenSSL. On Arch Linux, install the packages and start Docker with these commands.
 
-For a new installation, create a private `.env`. This command refuses to replace an existing file.
+```bash
+sudo pacman -S --needed docker docker-compose docker-buildx openssl
+sudo systemctl start docker
+```
+
+Run the following commands from the repository root. Use `sudo docker` if your account requires it.
+
+### First run
+
+For a new installation, create a private `.env` with two randomly generated database passwords. This command refuses to overwrite an existing file. If you already have a database, keep its original passwords.
 
 ```bash
 (umask 077; set -C
  printf 'POSTGRES_PASSWORD=%s\nAPP_DB_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
-docker compose up --build --wait
 ```
 
-Open [the dashboard](http://127.0.0.1:8080). Create an application, open its title to edit it or inspect its status history, and use [Analytics](http://127.0.0.1:8080/#analytics) for submission and response statistics. Open [Gmail](http://127.0.0.1:8080/#gmail) to connect a mailbox, sync Inbox messages and review matches. Open **Gmail → AI settings** to choose a provider, enter a model ID and test a synthetic email. Gmail and model credentials are optional. Stop with `docker compose down`. Keep the database volume and passwords for the next start.
+Build and start Follow, then open **[http://127.0.0.1:8080](http://127.0.0.1:8080)**.
+
+```bash
+docker compose up -d --build --wait
+```
+
+The default installation is for a trusted local machine. Anyone who can reach the app port can access your data. Read [Private access and authentication](#private-access-and-authentication) before exposing it remotely.
+
+### Everyday commands
+
+| Task | Command |
+| --- | --- |
+| Start an existing installation | `docker compose up -d --wait` |
+| Check services and migrations | `docker compose ps -a` |
+| Rebuild after pulling code changes | `docker compose up -d --build --wait` |
+| Stop Follow and keep the database volume | `docker compose down` |
+
+Keep your `.env` and database volume. The `-v` option on `docker compose down` deletes the volume. Before upgrading an existing installation, review [what Follow stores](#what-follow-stores) and [back up the database](#database-operations-and-recovery).
+
+## Using Follow
+
+| Page | What you can do |
+| --- | --- |
+| [Dashboard](http://127.0.0.1:8080/#dashboard) | Choose **New application** to add a job. Search, sort or filter by status. Open a job title to edit the record or see its history. |
+| [Analytics](http://127.0.0.1:8080/#analytics) | Review application volume, response rates, interview rates and monthly trends. |
+| [Gmail](http://127.0.0.1:8080/#gmail) | Connect your mailbox, sync the Inbox, configure AI, read classified emails and review matches. |
+| [Email classification](http://127.0.0.1:8080/#gmail/classification) | Start a single classification or a batch, follow live results, pause, resume or cancel. |
+
+The optional [AI harness](agent/README.md) supports job discovery, cover letter drafts and individually approved submissions. See [PROJECT.md](PROJECT.md) for the architecture and [ROADMAP.md](ROADMAP.md) for feature details and API behavior.
+
+## Connect Gmail
+
+1. Enable the Gmail API in your Google Cloud project. Set up OAuth consent for the `https://www.googleapis.com/auth/gmail.readonly` scope. If the app is in testing, add your Gmail account as a test user.
+2. Create an OAuth client of type **Web application**. Register `http://127.0.0.1:8080/api/v1/gmail/callback` as an authorized redirect URI for the default local installation.
+3. Generate a token encryption key once with `openssl rand -hex 32`. Add the following values to the existing private `.env`, replacing the placeholders. Keep the same key across restarts and restores.
+
+```dotenv
+GMAIL_CLIENT_ID=<Google OAuth client ID>
+GMAIL_CLIENT_SECRET=<Google OAuth client secret>
+GMAIL_REDIRECT_URI=http://127.0.0.1:8080/api/v1/gmail/callback
+GMAIL_TOKEN_KEY=<64 hexadecimal characters from OpenSSL>
+```
+
+4. Run `docker compose up -d --wait` to apply the environment changes. Open [Gmail](http://127.0.0.1:8080/#gmail), select **Connect Gmail** and grant read-only access.
+5. Select **Sync Gmail**. The button stays disabled while the sync runs. The progress panel disappears when it finishes. Later syncs pick up Inbox changes.
+
+**Syncing alone never calls the AI provider.** Sync indexes Inbox messages and excludes archived mail, Spam and Trash. Classification is a separate action.
+
+## Choose an AI provider
+
+Open **Gmail → AI settings**. Choose Groq, OpenAI, Google Gemini, OpenRouter, Ollama or a custom server endpoint. Select a model that supports structured JSON responses.
+
+- **Groq** preselects `openai/gpt-oss-20b`. Enter a [Groq API key](https://console.groq.com/keys) and change the model ID if needed.
+- **Ollama** uses an installed model on a host reachable from the backend. See `LLM_OLLAMA_ENDPOINT` below.
+- **Custom endpoint** uses the server’s `LLM_*` settings. See [Configuration and data](#configuration-and-data).
+
+Choose how much mail to send to the provider with **Email pre-filter**.
+
+| Mode | Which previews reach the model |
+| --- | --- |
+| **Balanced** (default) | Skips obvious unrelated mail and forwards ambiguous messages. |
+| **Strict** | Forwards only messages with hiring signals. This can miss job updates. |
+| **Off** | Forwards every available pending message. |
+
+**Test connection** sends a synthetic email and validates the response. Select **Save settings** to apply your choices. Finish or cancel an active classification before changing providers. Provider charges may apply to tests and classification.
+
+## Watch classification activity
+
+1. Open [Gmail → Email classification](http://127.0.0.1:8080/#gmail/classification). Try **Classify next email** to process the newest pending message. **Classify all** takes a snapshot of the pending Inbox at the start of the batch.
+2. Watch **Classification activity** for the email number, attempt, current stage, model and elapsed time. The page checks for updates every half second during active processing. Fast steps may finish between updates.
+3. To identify a message in progress, enable **Show sender and subject while classifying**. This can briefly reveal unrelated mail. The setting resets when you leave the page.
+4. Expand a row in **Recent results** to inspect the outcome, HTTP status, request duration and validated model response when available. Locally filtered messages have no model response. Discarded results omit company and title.
+5. Choose **Back to Gmail** to review the results. Click a **Classified emails** row to read the message. The **Email update** column describes the email, while **Status** shows the linked application’s current status or the review decision.
+
+Follow links a confident match when the company and job title identify one application. Use **Needs review** to link ambiguous matches or dismiss them. Classification and linking leave application status and history unchanged.
+
+**Pause** takes effect after the current email. **Resume** continues the batch. **Cancel** keeps completed results. If a provider returns HTTP 429, Follow pauses automatically and shows when you can resume. See [Troubleshooting](#monitoring-and-troubleshooting).
+
+## What Follow stores
+
+| Stage | Data handling |
+| --- | --- |
+| Sync | Follow indexes message IDs and received dates under the connected mailbox. |
+| Classification | Follow fetches previews into memory. The selected provider receives the sender, subject and preview of messages that pass the local filter. These can include unrelated mail. |
+| Saved results | Follow keeps job-related or manually linked previews and classifications. Skipped, unrelated and uncertain messages retain a reference and exclusion marker to prevent repeat processing. |
+| Activity | The latest ten attempts stay in server memory until a new classification job, mailbox disconnect or restart. Batch progress persists in PostgreSQL. Viewing activity makes no extra model calls. |
+| Reading an email | Follow requests the full body from Gmail on demand and displays it as text. It uses the saved preview if the body is unavailable. Full bodies are neither stored in the tracker nor sent to the model. |
+| Disconnect | Follow revokes access and removes the mailbox’s local imports. Gmail originals and tracked applications remain intact. |
+
+**Upgrading from before migration 012** permanently clears pending and excluded previews from the tracker. Gmail originals and existing backups are unchanged. Pending messages require a connected mailbox for classification.
 
 ## Configuration and data
 
@@ -28,15 +127,11 @@ Open [the dashboard](http://127.0.0.1:8080). Create an application, open its tit
 | `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI`, `GMAIL_TOKEN_KEY` | Read-only OAuth client, callback and stable 32-byte hex encryption key. Back up the key separately from the database. |
 | `LLM_SETTINGS_KEY` | Optional dedicated key for encrypting saved cloud credentials. Generate with `openssl rand -hex 32`. Falls back to a separate derived key from `GMAIL_TOKEN_KEY`. Back up the chosen secret separately from the database. |
 | `LLM_OLLAMA_ENDPOINT` | Ollama chat URL reachable by the backend. Compose defaults to `http://host.docker.internal:11434/api/chat`. Native builds default to `http://127.0.0.1:11434/api/chat`. |
-| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Optional classification provider. Use HTTPS for remote inference. Classification sends the sender, subject and preview of messages that pass the local pre-filter. Choose Balanced (default), Strict or Off in AI settings. [Setup and batch controls](ROADMAP.md#7-llm-email-classification) |
+| `LLM_PROTOCOL`, `LLM_ENDPOINT`, `LLM_MODEL`, `LLM_API_KEY` | Custom server configuration. Set protocol to `chat` or `ollama`, supply the endpoint and model ID, and set a key when required. Use HTTPS for remote inference. |
 | `JOB_WORKERS`, `JOB_TIMEOUT_SECONDS` | Pool size and attempt deadline. Defaults are two workers and 120 seconds. |
 | `APP_IMAGE` | Image reference for deploying a published build. Defaults to `follow-app:local`. |
 
-Gmail sync indexes Inbox message IDs and dates. Classification fetches each pending preview from Gmail into memory. Your AI provider can receive unrelated previews that pass the local filter. Follow keeps the sender, subject, preview and thread ID only for job-related or manually linked messages. Skipped, unrelated and uncertain messages retain a reference and an exclusion marker to avoid repeat processing.
-
-**Upgrade notice** Migration 012 permanently clears previously saved pending and excluded previews from the tracker. Gmail originals and existing backups are unchanged. Pending messages require a connected mailbox for classification.
-
-The database contains private application text and email previews. Token encryption covers Gmail refresh tokens. Protect the host, volume, backups and secret configuration accordingly. Do not share rendered Compose configuration or database dumps. Gmail disconnect revokes authorization and removes the mailbox’s local imports. Job classification can link mail to an existing application or queue it for manual review. [Feature setup and API behavior](ROADMAP.md)
+Keep credentials, token keys, backups and database dumps private. Back up encryption keys separately from the database. The database contains private application text and email previews. Avoid sharing rendered Compose configuration.
 
 ## Private access and authentication
 
@@ -120,12 +215,23 @@ Set `POSTGRES_DB=follow_restored` in the recovery environment before running `do
 Local backend tests require a non-root user, PostgreSQL server and client tools on PATH, CMake, Ninja, a C++23 compiler, GoogleTest and the libraries listed in the [build configuration](deploy/docker/Dockerfile). Frontend builds use Node 24.
 
 ```bash
-cmake --preset dev && cmake --build --preset dev && ctest --preset dev
 npm ci --prefix frontend && npm run build --prefix frontend
+npm ci --prefix agent && npm run check --prefix agent
+(cd agent && npx --no-install playwright install --only-shell chromium)
+node --test agent/tests/policy.test.ts agent/tests/classification-ui.test.ts
+cmake --preset dev && cmake --build --preset dev --parallel 2
+FOLLOW_BROWSER_TESTS=1 ctest --preset dev
+```
+
+CTest starts disposable databases and synthetic provider fixtures. The browser tests require Chromium and its system dependencies. Build the frontend first so the Gmail tests can load the dashboard.
+
+Run the Docker release smoke test separately.
+
+```bash
 SMOKE_BROWSER=/usr/bin/firefox bash deploy/docker/smoke.sh
 ```
 
-CTest starts disposable databases and synthetic provider fixtures. The release smoke test uses an isolated project and ephemeral port and verifies the compiled image, container user, database restart, persistence, and authenticated HTTPS ingress.
+The release smoke test uses an isolated project and ephemeral port and verifies the compiled image, container user, database restart, persistence, and authenticated HTTPS ingress.
 
 Set `SMOKE_BROWSER` to an installed Firefox or Chrome executable. The browser check uses Puppeteer Core from the clean frontend install and only runs against the temporary project. It checks an existing record and its history, separate pages, theme persistence, URL filters and mobile layout. Omitting the variable skips the browser portion locally. To validate an already built image, set `SMOKE_PREBUILT_IMAGE` to its local reference. The smoke test removes its randomly named project and volume on exit.
 

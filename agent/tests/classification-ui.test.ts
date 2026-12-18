@@ -41,10 +41,21 @@ test('Gmail batch controls and progress survive navigation at desktop and phone 
       }
       case 'reviews':
         return route.fulfill({ json: [] });
-      case 'jobs':
-        return route.fulfill({ json: job ? [job] : [] });
+      case 'jobs': {
+        const mode = new URL(request.url()).searchParams.get('activity');
+        if (!mode || !job || job.state !== 'running') return route.fulfill({ json: job ? [job] : [] });
+        const common = { provider: 'groq', model: 'fixture', attempt: 1, elapsedMs: 1200 };
+        const activity = [
+          { ...common, generation: '3', position: 3, stage: 'Waiting for model',
+            ...(mode === 'reveal' ? { sender: 'Synthetic sender', subject: 'Pending example' } : {}) },
+          { ...common, generation: '2', position: 2, stage: 'Matching application', outcome: 'Needs review',
+            subject: 'Interview invitation', messageId: '1', apiMs: 850, httpStatus: 200,
+            response: { kind: 'interview', confident: true, company: 'Example', title: 'Designer' } },
+        ];
+        return route.fulfill({ json: [{ ...job, activity }] });
+      }
       case 'queue-classify-all':
-        job = { id: '1', kind: 'classify', state: 'queued', total: 8, processed: 2, related: 1, unrelated: 0, filtered: 1, skipped: 1 };
+        job = { id: '1', kind: 'classify', state: 'running', total: 8, processed: 2, related: 1, unrelated: 0, filtered: 1, skipped: 1 };
         return route.fulfill({ status: 202, json: job });
       case 'classification-control': {
         const { action, id } = request.postDataJSON();
@@ -79,6 +90,16 @@ test('Gmail batch controls and progress survive navigation at desktop and phone 
     assert.equal(await page.getByRole('heading', { name: 'Needs review' }).count(), 0);
     await button('Classify all').click();
     await button('Pause').waitFor();
+    const activity = page.getByRole('region', { name: 'Classification activity' });
+    await activity.getByText(/Email 3 · Waiting for model/).waitFor();
+    assert.equal(await activity.getByText('Pending example').count(), 0);
+    await activity.getByRole('checkbox').check();
+    await activity.getByText('Pending example').waitFor();
+    await activity.locator('summary').click();
+    await activity.getByText(/HTTP 200/).waitFor();
+    assert.equal(JSON.parse(await activity.locator('pre').innerText()).kind, 'interview');
+    assert.equal(await activity.getByRole('link', { name: 'Read email' }).getAttribute('href'), '#gmail/1/1');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await page.getByRole('link', { name: 'Back to Gmail' }).click();
     const table = page.getByRole('table', { name: 'Classified emails' });
     await table.getByText('Designer').waitFor();
@@ -108,6 +129,7 @@ test('Gmail batch controls and progress survive navigation at desktop and phone 
     await page.goBack();
     await openClassification.click();
     await page.getByText('25%', { exact: true }).waitFor();
+    assert(!await activity.getByRole('checkbox').isChecked());
     assert(await button('Classify next email').isDisabled());
     assert.equal(await page.getByRole('progressbar').getAttribute('value'), '2');
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

@@ -21,7 +21,7 @@ class Provider(BaseHTTPRequestHandler):
             self.server.starts.append(time.monotonic())
         self.server.entered.set()
         self.server.release.wait(15)
-        data = dict(kind="unrelated", confident=True, company="", title="")
+        data = dict(kind=self.server.category, confident=True, company="Fixture Inc", title="Designer")
         content = json.dumps({"choices": [{"message": {"content": json.dumps(data)}}]})
         try:
             if self.server.limited:
@@ -54,6 +54,7 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
     model.lock = threading.Lock()
     model.starts = []
     model.limited = 0
+    model.category = "unrelated"
     model.entered = threading.Event()
     model.release = threading.Event()
     threading.Thread(target=model.serve_forever, daemon=True).start()
@@ -86,6 +87,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         process.wait()
         raise AssertionError("API unavailable")
 
+    def activity(mode="private"):
+        return api("jobs?activity="+mode)[0]["activity"]
+
     def state():
         return api("jobs")[0]["state"]
 
@@ -98,6 +102,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
             ids = list(pool.map(lambda _: submit(), range(12)))
         assert len(set(ids)) == 1
         assert model.entered.wait(4)
+        assert "activity" not in api("jobs")[0]
+        live = activity()[0]
+        assert live["position"] == 1 and live["stage"] == "Waiting for model"
+        assert not {"subject","sender","snippet"}.intersection(live)
+        revealed = activity("reveal")[0]
+        assert revealed["sender"] == revealed["subject"] == "Fixture"
+        assert "snippet" not in revealed
         server.kill()
         server.wait()
         model.release.set()
@@ -105,6 +116,10 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         wait(lambda: state() == "succeeded")
         assert sql("SELECT count(*) FROM filtered_emails") == "1"
         assert api("jobs")[0]["attempts"] == 2
+        result = activity("reveal")[0]
+        assert result["httpStatus"] == 200 and result["apiMs"] >= 0
+        assert result["response"] == dict(kind="unrelated", confident=True)
+        assert not {"subject","sender","messageId","snippet"}.intersection(result)
         model.release.clear()
         submit()
         wait(lambda: state() == "failed", 24)
@@ -194,6 +209,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         assert api("queue-classify-all", True)["total"] == 3
         wait(lambda: state() == "succeeded")
         assert api("jobs")[0]["filtered"] == 1 and len(model.starts) == calls+2
+        events = activity()
+        assert [e["position"] for e in events] == [3,2,1]
+        assert events[-1]["outcome"] == "Filtered locally" and "httpStatus" not in events[-1]
         assert sql("SELECT count(*) FROM filtered_emails WHERE message_id IN ('13','14')") == "2"
         assert api("classified?page=1")["items"] == []
         assert api("reviews") == []
@@ -219,6 +237,9 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         wait(lambda: api("jobs")[0]["paused"] == 1)
         row = api("jobs")[0]
         assert row["processed"] == 0 and row["attempts"] == 0
+        limited = activity()[0]
+        assert limited["httpStatus"] == 429 and "rate limit" in limited["outcome"]
+        assert "subject" not in limited and "response" not in limited
         assert 110 <= row["retryAfter"] <= 120 and row["detail"] == "AI provider rate limit reached"
         try:
             control("resume")
@@ -233,9 +254,13 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as model:
         sql("UPDATE background_jobs SET available_at=now() WHERE paused")
         assert api("jobs")[0]["retryAfter"] == 0
         model.limited = 0
+        model.category = "interview"
         control("resume")
         wait(lambda: state() == "succeeded")
         assert api("jobs")[0]["processed"] == 1 and len(model.starts) == before + 2
+        result = activity()[0]
+        assert result["outcome"] == "Needs review" and result["messageId"] == "17"
+        assert result["response"] == dict(kind="interview",confident=True,company="Fixture Inc",title="Designer")
         sql("""INSERT INTO gmail_messages(mailbox,message_id,thread_id,received_at,sender,subject,snippet)
             VALUES ('jobs@example.invalid','18','t',now(),'Fixture','Hello','Fixture')""")
         model.limited = -1
